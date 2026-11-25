@@ -25,6 +25,7 @@ import (
 	"github.com/openkruise/agents/pkg/cache"
 	"github.com/openkruise/agents/pkg/lifecycle/claim"
 	"github.com/openkruise/agents/pkg/sandbox-manager/infra"
+	"github.com/openkruise/agents/pkg/sandboxtemplate"
 	"github.com/openkruise/agents/pkg/utils"
 )
 
@@ -126,7 +127,7 @@ func sandboxFromQuotaEvent(obj any, deleted bool) *v1alpha1.Sandbox {
 }
 
 func quotaSnapshotFromSandbox(sbx *v1alpha1.Sandbox) (infra.QuotaSandboxSnapshot, bool) {
-	if sbx == nil {
+	if sbx == nil || sandboxtemplate.VersionOwnerReference(sbx) != nil {
 		return infra.QuotaSandboxSnapshot{}, false
 	}
 	live := utils.IsLiveForQuota(sbx)

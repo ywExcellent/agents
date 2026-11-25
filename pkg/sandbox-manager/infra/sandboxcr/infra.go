@@ -37,6 +37,7 @@ import (
 	managererrors "github.com/openkruise/agents/pkg/sandbox-manager/errors"
 	"github.com/openkruise/agents/pkg/sandbox-manager/infra"
 	"github.com/openkruise/agents/pkg/sandboxid"
+	"github.com/openkruise/agents/pkg/sandboxtemplate"
 	"github.com/openkruise/agents/pkg/utils/expectations"
 	"github.com/openkruise/agents/pkg/utils/logs"
 	"github.com/openkruise/agents/pkg/utils/runtime"
@@ -63,8 +64,10 @@ var _ infra.Builder = (*InfraBuilder)(nil)
 func NewInfraBuilder(opts config.SandboxManagerOptions) *InfraBuilder {
 	return &InfraBuilder{
 		instance: &Infra{
-			claimLockChannel: make(chan struct{}, opts.MaxClaimWorkers),
-			createLimiter:    rate.NewLimiter(rate.Limit(opts.MaxCreateQPS), opts.MaxCreateQPS),
+			claimLockChannel:     make(chan struct{}, opts.MaxClaimWorkers),
+			createLimiter:        rate.NewLimiter(rate.Limit(opts.MaxCreateQPS), opts.MaxCreateQPS),
+			sandboxNamespace:     opts.SandboxNamespace,
+			sandboxLabelSelector: opts.SandboxLabelSelector,
 		},
 	}
 }
@@ -110,6 +113,10 @@ type Infra struct {
 	pickCache        sync.Map
 	claimLockChannel chan struct{}
 	createLimiter    *rate.Limiter
+
+	// Cache scope that Manager-created template Build resources must match.
+	sandboxNamespace     string
+	sandboxLabelSelector string
 }
 
 func (i *Infra) Run(ctx context.Context) error {
@@ -149,6 +156,11 @@ func (i *Infra) ClaimSandbox(ctx context.Context, opts infra.ClaimSandboxOptions
 	// post-processing can resolve the per-sandbox transport; the field is
 	// Infra-owned, see ClaimSandboxOptions.RuntimeTLSBundle.
 	opts.RuntimeTLSBundle = i.RuntimeTLSBundle
+	// The claim engine is template-agnostic: attach the sandboxcr build
+	// resolution it delegates to before the engine runs.
+	if opts.TemplateBuild != nil {
+		opts = withTemplateBuildHooks(opts)
+	}
 
 	claimCtx, cancel := context.WithTimeout(ctx, opts.ClaimTimeout)
 	defer cancel()
@@ -440,7 +452,7 @@ func (i *Infra) SelectSandboxes(ctx context.Context, opts infra.SelectSandboxesO
 func (i *Infra) asSandboxes(objects []*v1alpha1.Sandbox) []infra.Sandbox {
 	var sandboxes = make([]infra.Sandbox, 0, len(objects))
 	for _, obj := range objects {
-		if !expectations.ResourceVersionExpectationSatisfied(obj) {
+		if sandboxtemplate.VersionOwnerReference(obj) != nil || !expectations.ResourceVersionExpectationSatisfied(obj) {
 			continue
 		}
 		sandboxes = append(sandboxes, AsSandbox(obj, i.Cache))

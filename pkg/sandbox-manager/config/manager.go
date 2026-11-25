@@ -75,6 +75,9 @@ type SandboxManagerOptions struct {
 	RestConfig            *rest.Config
 	Quota                 QuotaOptions
 	TrafficAccessToken    TrafficAccessTokenOptions
+	// TemplateBuildPlaceholderImage is the long-running platform image, by tag
+	// or digest, that template Build Sandboxes run before submission.
+	TemplateBuildPlaceholderImage string
 	// EnableDeprecatedResponseMetrics controls recording and exposure of legacy
 	// claim/pause/resume/delete *_responses aliases; canonical _total counters are unaffected.
 	EnableDeprecatedResponseMetrics bool

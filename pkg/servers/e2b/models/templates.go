@@ -93,9 +93,11 @@ type TemplateRequestResponseV3 struct {
 
 // TemplateStep is one instruction serialized by the E2B Template DSL.
 type TemplateStep struct {
-	Type  string   `json:"type"`
-	Args  []string `json:"args,omitempty"`
-	Force bool     `json:"force,omitempty"`
+	Type        string   `json:"type"`
+	Args        []string `json:"args,omitempty"`
+	Force       bool     `json:"force,omitempty"`
+	ForceUpload bool     `json:"forceUpload,omitempty"`
+	FilesHash   string   `json:"filesHash,omitempty"`
 }
 
 // TemplateBuildStartV2 is the E2B v2 build-submission request. FromImage and
@@ -134,6 +136,12 @@ type TemplateBuildFailReason struct {
 	Message    string                  `json:"message"`
 	Step       string                  `json:"step,omitempty"`
 	LogEntries []TemplateBuildLogEntry `json:"logEntries,omitempty"`
+}
+
+type TemplateBuildFileUpload struct {
+	Present bool              `json:"present"`
+	URL     string            `json:"url"`
+	Headers map[string]string `json:"headers,omitempty"`
 }
 
 // TemplateAliasResponse answers the existence query used by Template.exists.

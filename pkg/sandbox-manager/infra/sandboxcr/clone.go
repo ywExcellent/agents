@@ -21,7 +21,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -44,6 +46,7 @@ import (
 	managererrors "github.com/openkruise/agents/pkg/sandbox-manager/errors"
 	"github.com/openkruise/agents/pkg/sandbox-manager/infra"
 	"github.com/openkruise/agents/pkg/sandboxid"
+	"github.com/openkruise/agents/pkg/sandboxtemplate"
 	"github.com/openkruise/agents/pkg/tracing"
 	"github.com/openkruise/agents/pkg/utils"
 	"github.com/openkruise/agents/pkg/utils/runtime"
@@ -169,7 +172,7 @@ func CloneSandbox(ctx context.Context, opts infra.CloneSandboxOptions, cache inf
 		if admitted && claim.ShouldReleaseAdmissionAfterLockError(err) {
 			claim.ReleaseAdmission(ctx, opts.Admission, opts.LockString)
 		}
-		if managererrors.GetErrCode(err) == managererrors.ErrorQuotaExceeded {
+		if managererrors.GetErrCode(err) == managererrors.ErrorQuotaExceeded || claim.IsSandboxCreateNotAttempted(err) {
 			return nil, metrics, err
 		}
 		if !wait.Interrupted(err) {
@@ -189,6 +192,11 @@ func CloneSandbox(ctx context.Context, opts infra.CloneSandboxOptions, cache inf
 		clearFailedSandbox(ctx, created, err, opts.ReserveFailedSandboxFor, opts.Admission, opts.LockString)
 		err = cloneErrorAfterCreate(err, opts.Name, created)
 	}()
+	if opts.TemplateBuild != nil {
+		if _, err = templateBuildVersion(ctx, cache.GetClient(), opts.TemplateBuild); err != nil {
+			return nil, metrics, err
+		}
+	}
 
 	// Step 4: wait for sandbox ready
 	if metrics, err = cloneWaitSandboxReady(ctx, sbx, opts, cache, metrics); err != nil {
@@ -311,14 +319,20 @@ func findCheckpointAndTemplateById(ctx context.Context, opts infra.CloneSandboxO
 		return nil, nil, metrics, err
 	}
 
-	// Try to get template from cache first
-
-	key := client.ObjectKey{Namespace: checkpoint.Namespace, Name: checkpoint.Name}
-	template := &v1alpha1.SandboxTemplate{}
-	err = utils.GetFromInformerOrApiServer(ctx, template, key, cache.GetClient(), cache.GetAPIReader())
-	if err != nil {
-		log.Error(err, "failed to get sandbox template", "key", key)
-		return nil, nil, metrics, err
+	var template *v1alpha1.SandboxTemplate
+	if opts.TemplateBuild != nil {
+		// A captured Build is restored from its accepted Version, not a companion template.
+		if template, err = templateBuildCheckpoint(ctx, cache.GetClient(), opts.TemplateBuild, checkpoint); err != nil {
+			return nil, nil, metrics, err
+		}
+	} else {
+		// Try to get template from cache first
+		key := client.ObjectKey{Namespace: checkpoint.Namespace, Name: checkpoint.Name}
+		template = &v1alpha1.SandboxTemplate{}
+		if err = utils.GetFromInformerOrApiServer(ctx, template, key, cache.GetClient(), cache.GetAPIReader()); err != nil {
+			log.Error(err, "failed to get sandbox template", "key", key)
+			return nil, nil, metrics, err
+		}
 	}
 
 	metrics.GetTemplate = time.Since(start)
@@ -401,26 +415,46 @@ func waitCloneCreateLimiter(ctx context.Context, opts infra.CloneSandboxOptions,
 
 func prepareSandboxFromCheckpoint(ctx context.Context, opts infra.CloneSandboxOptions, tmpl *v1alpha1.SandboxTemplate, cp *v1alpha1.Checkpoint, cache infracache.Provider) (*Sandbox, *config.InitRuntimeOptions, error) {
 	log := klog.FromContext(ctx).WithValues("checkpointID", opts.CheckPointID, "step", "3.prepareSandboxFromCheckpoint")
-	initRuntimeOpts, err := runtime.GetInitRuntimeRequest(cp)
-	if err != nil {
-		log.Error(err, "failed to get init runtime request")
-		return nil, nil, err
+	var initRuntimeOpts *config.InitRuntimeOptions
+	var initRuntimeRequest string
+	// A Build's runtime token is shared with its uploader, not with Sandboxes
+	// delivered from its filesystem checkpoint. Keep replay for legacy snapshots.
+	if sandboxtemplate.VersionOwnerReference(cp) == nil {
+		var err error
+		initRuntimeOpts, err = runtime.GetInitRuntimeRequest(cp)
+		if err != nil {
+			log.Error(err, "failed to get init runtime request")
+			return nil, nil, err
+		}
+		initRuntimeRequest = cp.Annotations[v1alpha1.AnnotationInitRuntimeRequest]
+	}
+	if opts.InitRuntime != nil {
+		data, err := json.Marshal(opts.InitRuntime)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to marshal init runtime options: %w", err)
+		}
+		override := *opts.InitRuntime
+		initRuntimeOpts, initRuntimeRequest = &override, string(data)
 	}
 	sbx, err := newSandboxFromTemplate(opts, tmpl, cache)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to modify cloned sandbox: %w", err)
 	}
 	if initRuntimeOpts != nil {
-		// A fork is a new delivery: mint a fresh envd access token instead of
-		// reusing the source token recorded in the checkpoint, and persist the
-		// rotated token so later resume/recreate re-init cycles reuse it.
-		initRuntimeOpts.AccessToken = config.NewDefaultAccessToken()
-		initRuntimeRequest, marshalErr := json.Marshal(initRuntimeOpts) // #nosec G117 -- the init annotation is the designated persistence for the envd token, same as claim
+		if opts.InitRuntime == nil {
+			// A fork is a new delivery: mint a fresh envd access token instead of
+			// reusing the source token recorded in the checkpoint, and persist the
+			// rotated token so later resume/recreate re-init cycles reuse it. An
+			// explicit override already carries the caller-supplied token.
+			initRuntimeOpts.AccessToken = config.NewDefaultAccessToken()
+		}
+		marshaled, marshalErr := json.Marshal(initRuntimeOpts) // #nosec G117 -- the init annotation is the designated persistence for the envd token, same as claim
 		if marshalErr != nil {
 			return nil, nil, fmt.Errorf("failed to marshal init runtime request: %w", marshalErr)
 		}
+		initRuntimeRequest = string(marshaled)
 		sbx.Annotations[v1alpha1.AnnotationRuntimeAccessToken] = initRuntimeOpts.AccessToken
-		sbx.Annotations[v1alpha1.AnnotationInitRuntimeRequest] = string(initRuntimeRequest)
+		sbx.Annotations[v1alpha1.AnnotationInitRuntimeRequest] = initRuntimeRequest
 	} else {
 		sbx.Annotations[v1alpha1.AnnotationRuntimeAccessToken] = config.NewDefaultAccessToken()
 	}
@@ -444,6 +478,11 @@ func prepareSandboxFromCheckpoint(ctx context.Context, opts infra.CloneSandboxOp
 }
 
 func createPreparedSandbox(ctx context.Context, opts infra.CloneSandboxOptions, sbx *Sandbox, cache infracache.Provider, metrics CloneAttemptMetrics) (*Sandbox, CloneAttemptMetrics, error) {
+	if opts.TemplateBuild != nil {
+		if _, err := templateBuildVersion(ctx, cache.GetClient(), opts.TemplateBuild); err != nil {
+			return nil, metrics, claim.SandboxCreateNotAttempted(err)
+		}
+	}
 	log := klog.FromContext(ctx).WithValues("checkpointID", opts.CheckPointID, "step", "3.createSandboxFromCheckpoint")
 	start := time.Now()
 	log.Info("creating new sandbox from checkpoint")
@@ -544,11 +583,17 @@ func newSandboxFromTemplate(opts infra.CloneSandboxOptions, tmpl *v1alpha1.Sandb
 		Labels:      map[string]string{},
 		Annotations: map[string]string{},
 	}
+	if opts.TemplateBuild != nil {
+		meta.Labels = maps.Clone(tmplCopy.Labels)
+		delete(meta.Labels, v1alpha1.LabelTemplateName)
+	}
 	switch {
 	case opts.Name != "":
 		meta.Name = opts.Name
 	case opts.GenerateName != "":
 		meta.GenerateName = opts.GenerateName
+	case opts.TemplateBuild != nil:
+		meta.GenerateName = "sbx-" + strings.TrimPrefix(opts.TemplateBuild.BuildID, sandboxtemplate.BuildIDPrefix) + "-"
 	default:
 		// Use checkpoint id as the prefix to avoid name length explosion caused by repeated checkpoints.
 		meta.GenerateName = opts.CheckPointID + "-"
@@ -580,6 +625,9 @@ func newSandboxFromTemplate(opts infra.CloneSandboxOptions, tmpl *v1alpha1.Sandb
 	labels := sbx.GetLabels()
 	delete(labels, v1alpha1.LabelSandboxClaimMethod)
 	labels[v1alpha1.LabelSandboxTemplate] = tmplCopy.Name
+	if opts.TemplateBuild != nil {
+		labels[v1alpha1.LabelSandboxTemplate] = opts.TemplateBuild.Name
+	}
 	labels[v1alpha1.LabelSandboxIsClaimed] = v1alpha1.True
 	// A clone is delivered straight to its caller, so the cloning control plane owns
 	// the new instance and exposes its operation metrics.

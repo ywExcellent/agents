@@ -22,7 +22,7 @@ rules:
     resources: [ "sandboxes", "sandboxsets", "checkpoints", "sandboxtemplates", "trafficpolicies"]
     verbs: [ "get", "list", "watch", "update", "patch", "delete", "create" ]
   - apiGroups: [ "agents.kruise.io" ]
-    resources: [ "sandboxes/status", "sandboxsets/status" ]
+    resources: [ "sandboxes/status", "sandboxsets/status", "sandboxtemplates/status" ]
     verbs: [ "get", "update", "patch" ]
   - apiGroups: [ "" ]
     resources: [ "persistentvolumes" ]

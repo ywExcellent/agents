@@ -143,6 +143,7 @@ func main() {
 	var trafficTokenMaxValidity time.Duration
 	var secretConfigRef string
 	var readyBeforeConfig bool
+	var templateBuildPlaceholderImage string
 
 	utilfeature.DefaultMutableFeatureGate.AddFlag(pflag.CommandLine)
 	pflag.BoolVar(&readyBeforeConfig, "ready-before-config", false, "With --secret-config, start probe listeners early and reject Control API business requests until initialization completes. Sandbox traffic follows available routes")
@@ -183,6 +184,7 @@ func main() {
 	pflag.StringVar(&sandboxLabelSelector, "sandbox-label-selector", "", "Label selector to filter sandbox-related custom resources (Sandbox, SandboxSet, Checkpoint, SandboxTemplate, TrafficPolicy). Defaults to all.")
 	pflag.IntVar(&maxClaimWorkers, "max-claim-workers", consts.DefaultClaimWorkers, "Maximum number of claim workers (0 uses default)")
 	pflag.IntVar(&maxCreateQPS, "max-create-qps", consts.DefaultCreateQPS, "Maximum QPS for sandbox creation (0 uses default)")
+	pflag.StringVar(&templateBuildPlaceholderImage, "template-build-placeholder-image", "", "Long-running platform image with bash for template Build Sandboxes, by tag or digest; required for template reservation")
 	pflag.Uint32Var(&extProcMaxConcurrency, "ext-proc-max-concurrency", consts.DefaultExtProcConcurrency, "Maximum concurrency for external processor (0 uses default)")
 	pflag.BoolVar(&disableEnvoyExtProc, "disable-envoy-ext-proc", false, "Disable the Envoy ext-proc gRPC listener (port 9002). HTTP route refresh still starts.")
 	pflag.Float64Var(&kubeClientQPS, "kube-client-qps", 500, "QPS for Kubernetes client")
@@ -453,6 +455,7 @@ func main() {
 			BindAddress:                     bindAddress,
 			SandboxNamespace:                sandboxNamespace,
 			SandboxLabelSelector:            sandboxLabelSelector,
+			TemplateBuildPlaceholderImage:   templateBuildPlaceholderImage,
 			MaxClaimWorkers:                 maxClaimWorkers,
 			MaxCreateQPS:                    maxCreateQPS,
 			ExtProcMaxConcurrency:           extProcMaxConcurrency,

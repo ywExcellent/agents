@@ -86,16 +86,17 @@ func NewSandboxManagerBuilder(opts config.SandboxManagerOptions) *SandboxManager
 	opts = config.InitOptions(opts)
 	return &SandboxManagerBuilder{
 		instance: &SandboxManager{
-			proxy:                    proxy.NewServer(opts),
-			memberlistBindPort:       opts.MemberlistBindPort,
-			bindAddress:              opts.BindAddress,
-			systemNamespace:          opts.SystemNamespace,
-			enableShortID:            opts.EnableShortSandboxID,
-			shortIDPrefix:            opts.ShortSandboxIDPrefix,
-			primary:                  &primaryState{},
-			trafficTokenOptions:      identity.TokenOptions{RequestedValidity: opts.TrafficAccessToken.Validity},
-			trafficTokenSingleflight: newTrafficTokenSingleflight(),
-			trafficTokenIssues:       trafficTokenIssueLifecycle{timeout: defaultTrafficTokenIssueTimeout},
+			proxy:                         proxy.NewServer(opts),
+			memberlistBindPort:            opts.MemberlistBindPort,
+			bindAddress:                   opts.BindAddress,
+			systemNamespace:               opts.SystemNamespace,
+			enableShortID:                 opts.EnableShortSandboxID,
+			shortIDPrefix:                 opts.ShortSandboxIDPrefix,
+			primary:                       &primaryState{},
+			trafficTokenOptions:           identity.TokenOptions{RequestedValidity: opts.TrafficAccessToken.Validity},
+			trafficTokenSingleflight:      newTrafficTokenSingleflight(),
+			trafficTokenIssues:            trafficTokenIssueLifecycle{timeout: defaultTrafficTokenIssueTimeout},
+			templateBuildPlaceholderImage: opts.TemplateBuildPlaceholderImage,
 		},
 		opts: opts,
 	}
@@ -314,9 +315,10 @@ type SandboxManager struct {
 	quotaOptions      config.QuotaOptions
 	quotaReloadMu     sync.Mutex
 
-	trafficTokenOptions      identity.TokenOptions
-	trafficTokenSingleflight *trafficTokenSingleflight
-	trafficTokenIssues       trafficTokenIssueLifecycle
+	trafficTokenOptions           identity.TokenOptions
+	templateBuildPlaceholderImage string
+	trafficTokenSingleflight      *trafficTokenSingleflight
+	trafficTokenIssues            trafficTokenIssueLifecycle
 }
 
 // ConfigureQuota assembles the quota subsystem once, before configuration starts.

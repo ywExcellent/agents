@@ -368,9 +368,10 @@ func setupWithQuota(t *testing.T, quotaEnforcer sandboxmanager.QuotaEnforcer) (*
 	require.NoError(t, err)
 
 	opts := config.InitOptions(config.SandboxManagerOptions{
-		SystemNamespace:    namespace,
-		MaxClaimWorkers:    10,
-		MemberlistBindPort: config.DefaultMemberlistBindPort,
+		SystemNamespace:               namespace,
+		TemplateBuildPlaceholderImage: "registry.example/pause:v1",
+		MaxClaimWorkers:               10,
+		MemberlistBindPort:            config.DefaultMemberlistBindPort,
 	})
 	cache, fc, cacheErr := cachetest.NewTestCache(t)
 	require.NoError(t, cacheErr)

@@ -24,8 +24,10 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/openkruise/agents/api/v1alpha1"
+	infracache "github.com/openkruise/agents/pkg/cache"
 	"github.com/openkruise/agents/pkg/sandboxmetrics"
 	runtimeclient "github.com/openkruise/agents/pkg/utils/runtime"
 	runtimeconfig "github.com/openkruise/agents/pkg/utils/runtime/config"
@@ -126,6 +128,33 @@ type SandboxAdmission struct {
 // admission after a failed claim so a slow quota backend cannot block cleanup.
 const SandboxAdmissionReleaseTimeout = 250 * time.Millisecond
 
+// TemplateBuild cold-starts a static Ready template Build instead of using a
+// pool. The build data is Sandbox CR infra specific: the sandboxcr driver
+// attaches the Fence and Prepare hooks at the Infra boundary, and the claim
+// engine itself stays template-agnostic.
+type TemplateBuild struct {
+	Namespace string
+	// Name is the logical template name shared by independent Builds.
+	Name    string
+	BuildID string
+	// UID distinguishes a Build from a later Build that reuses its ID.
+	UID string
+	// Submitted reports that the build definition has been accepted.
+	Submitted bool
+	// Deleting reports that the Build is being removed.
+	Deleting bool
+	Phase    string
+	Message  string
+	// CheckpointID restores a captured Build and is empty for a static definition.
+	CheckpointID string
+	// Fence revalidates the pinned build before a sandbox is created; a
+	// non-nil error aborts the attempt.
+	Fence func(ctx context.Context, c client.Client) error
+	// Prepare replaces the pick phase: it returns the sandbox to create
+	// together with its lock type.
+	Prepare func(ctx context.Context, cache infracache.Provider) (*Sandbox, LockType, error)
+}
+
 // LockType records how a claimed sandbox was secured.
 type LockType string
 
@@ -145,6 +174,9 @@ type Options struct {
 	User string `json:"user"`
 	// Template specifies the pool to claim sandbox from, Required
 	Template string `json:"template"`
+	// TemplateBuild cold-starts a static Ready template Build instead of
+	// using a pool. Only the sandboxcr claim flow interprets it.
+	TemplateBuild *TemplateBuild `json:"-"`
 	// CandidateCounts is the maximum number of available sandboxes to select from the cache
 	CandidateCounts int `json:"candidateCounts"`
 	// Lock string used in optimistic lock

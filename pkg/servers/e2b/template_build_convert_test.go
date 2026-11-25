@@ -284,11 +284,11 @@ func TestConvertBuildRecipeRejects(t *testing.T) {
 			wantMessage: "fromImageRegistry",
 		},
 		{
-			name: "COPY is rejected",
+			name: "COPY without files hash is rejected",
 			request: valid(func(r *models.TemplateBuildStartV2) {
 				r.Steps = []models.TemplateStep{{Type: "COPY", Args: []string{"src", "dst"}}}
 			}),
-			wantMessage: `type "COPY" is not supported`,
+			wantMessage: "filesHash",
 		},
 		{
 			name: "ADD is rejected",
