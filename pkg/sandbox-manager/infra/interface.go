@@ -254,6 +254,14 @@ type Infrastructure interface {
 	// InitializeTemplateSandbox selects the template name's active Draft, waits for
 	// its placeholder sandbox, binds its execution identity, and prepares its runtime token.
 	InitializeTemplateSandbox(ctx context.Context, namespace, name, token string) (Sandbox, error)
+	// ListTemplateBuilds enumerates every Build Version in the namespace.
+	ListTemplateBuilds(ctx context.Context, namespace string) ([]TemplateBuild, error)
+	// MarkTemplateBuildCleanup records the deletion intent on the given Builds;
+	// CancelTemplateBuildCleanup rolls it back when a reference blocks deletion.
+	MarkTemplateBuildCleanup(ctx context.Context, build TemplateBuild, cleanupID string) (TemplateCleanup, error)
+	CancelTemplateBuildCleanup(ctx context.Context, cleanup TemplateCleanup) error
+	TemplateBuildReferences(ctx context.Context, builds []TemplateBuild) ([]string, error)
+	DeleteTemplateBuild(ctx context.Context, cleanup TemplateCleanup) error
 	DeleteCheckpoint(ctx context.Context, opts DeleteCheckpointOptions) error
 	CreateVolume(ctx context.Context, opts CreateVolumeOptions) (*VolumeInfo, error)
 	ListVolumes(ctx context.Context, opts ListVolumesOptions) ([]*VolumeInfo, error)

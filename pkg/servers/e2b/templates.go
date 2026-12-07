@@ -22,6 +22,7 @@ import (
 
 	"k8s.io/klog/v2"
 
+	"github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/sandbox-manager/errors"
 	"github.com/openkruise/agents/pkg/sandbox-manager/infra"
 	"github.com/openkruise/agents/pkg/servers/e2b/models"
@@ -57,6 +58,16 @@ func (sc *Controller) ListTemplates(r *http.Request) (web.ApiResponse[[]*models.
 	for _, template := range templates {
 		e2bTemplates = append(e2bTemplates, convertToTemplateInfo(template))
 	}
+	entries, err := sc.manager.ListTemplateCatalog(r.Context(), sc.templateNamespace(user))
+	if err != nil {
+		return web.ApiResponse[[]*models.TemplateInfo]{}, templateAPIError(err)
+	}
+	for _, entry := range entries {
+		if !entry.Build.ProjectionValid {
+			return web.ApiResponse[[]*models.TemplateInfo]{}, badRequest("template build %s cannot be represented: one business container with whole CPU and MiB requests equal to limits is required", entry.Build.BuildID)
+		}
+		e2bTemplates = append(e2bTemplates, groupTemplateInfo(entry))
+	}
 	return web.ApiResponse[[]*models.TemplateInfo]{
 		Code: http.StatusOK,
 		Body: e2bTemplates,
@@ -77,6 +88,22 @@ func (sc *Controller) GetTemplate(r *http.Request) (web.ApiResponse[*models.Temp
 	templateID := r.PathValue("templateID")
 	namespace := sc.getNamespaceOfUser(user)
 	log.Info("will get template", "user", user.Name, "userID", user.ID, "templateID", templateID, "namespace", namespace)
+	// Legacy pool names that are not template names keep the existing lookup.
+	if catalogID, apiErr := templateName(templateID); apiErr == nil {
+		entry, err := sc.manager.GetCatalogTemplate(r.Context(), namespace, sc.templateNamespace(user), catalogID)
+		if err != nil {
+			if errors.GetErrCode(err) == errors.ErrorUnavailable {
+				return web.ApiResponse[*models.Template]{}, &web.ApiError{Code: http.StatusInternalServerError, Message: "Cache not available"}
+			}
+			return web.ApiResponse[*models.Template]{}, templateAPIError(err)
+		}
+		if entry != nil {
+			if !entry.Build.ProjectionValid {
+				return web.ApiResponse[*models.Template]{}, badRequest("template build %s cannot be represented: one business container with whole CPU and MiB requests equal to limits is required", entry.Build.BuildID)
+			}
+			return web.ApiResponse[*models.Template]{Code: http.StatusOK, Body: groupTemplate(*entry)}, nil
+		}
+	}
 
 	template, err := sc.manager.GetTemplate(r.Context(), namespace, templateID)
 	if err != nil {
@@ -119,6 +146,17 @@ func (sc *Controller) DeleteTemplate(r *http.Request) (web.ApiResponse[struct{}]
 	}
 
 	namespace := sc.getNamespaceOfUser(user)
+	// A template name with Builds deletes through the catalog snapshot-delete
+	// flow; legacy pool names and checkpoint IDs keep the existing flow.
+	if catalogID, apiErr := templateName(templateID); apiErr == nil {
+		handled, err := sc.manager.DeleteCatalogTemplate(ctx, namespace, sc.templateNamespace(user), catalogID)
+		if err != nil {
+			return web.ApiResponse[struct{}]{}, templateAPIError(err)
+		}
+		if handled {
+			return web.ApiResponse[struct{}]{Code: http.StatusNoContent, EmptyBody: true}, nil
+		}
+	}
 	isSandboxSetTemplate, err := sc.manager.HasTemplate(ctx, infra.HasTemplateOptions{
 		Namespace: namespace,
 		Name:      templateID,
@@ -226,4 +264,72 @@ func templateBuildStatus(tmpl infra.TemplateInfo) string {
 		return "deleting"
 	}
 	return "ready"
+}
+
+// GetTemplateAlias answers existence independently of Build readiness.
+func (sc *Controller) GetTemplateAlias(r *http.Request) (web.ApiResponse[models.TemplateAliasResponse], *web.ApiError) {
+	var response web.ApiResponse[models.TemplateAliasResponse]
+	user := GetUserFromContext(r.Context())
+	if user == nil {
+		return response, &web.ApiError{Code: http.StatusUnauthorized, Message: "User not found"}
+	}
+	alias := r.PathValue("alias")
+	exists := false
+	if id, apiErr := templateName(alias); apiErr == nil {
+		found, err := sc.manager.TemplateExists(r.Context(), sc.templateNamespace(user), id)
+		if err != nil {
+			return response, templateAPIError(err)
+		}
+		exists, alias = found, id
+	}
+	if !exists {
+		hasTemplate, err := sc.manager.GetInfra().HasTemplate(r.Context(), infra.HasTemplateOptions{Namespace: sc.getNamespaceOfUser(user), Name: alias})
+		if err != nil {
+			return response, &web.ApiError{Code: http.StatusInternalServerError, Message: "Failed to check template"}
+		}
+		exists = hasTemplate
+	}
+	if !exists {
+		return response, &web.ApiError{Code: http.StatusNotFound, Message: "Template not found"}
+	}
+	return web.ApiResponse[models.TemplateAliasResponse]{Code: http.StatusOK, Body: models.TemplateAliasResponse{TemplateID: alias, Public: false}}, nil
+}
+
+func groupTemplateInfo(entry infra.TemplateEntry) *models.TemplateInfo {
+	build := entry.Build
+	cpu, memory, disk := e2bResource(build.Resources)
+	return &models.TemplateInfo{
+		TemplateID: build.Name, BuildID: build.BuildID, Public: false,
+		Aliases: []string{}, Names: []string{build.Name}, BuildCount: entry.BuildCount,
+		CPUCount: int(cpu), MemoryMB: int(memory), DiskSizeMB: int(disk),
+		CreatedAt: build.CreatedAt, UpdatedAt: build.CreatedAt,
+		BuildStatus: catalogBuildStatus(build),
+	}
+}
+
+func groupTemplate(entry infra.TemplateEntry) *models.Template {
+	info := groupTemplateInfo(entry)
+	return &models.Template{
+		TemplateID: info.TemplateID, Public: false, Aliases: info.Aliases, Names: info.Names,
+		CreatedAt: info.CreatedAt, UpdatedAt: info.UpdatedAt,
+		Builds: []models.Build{{BuildID: info.BuildID, Status: info.BuildStatus,
+			CPUCount: info.CPUCount, MemoryMB: info.MemoryMB, DiskSizeMB: info.DiskSizeMB,
+			CreatedAt: info.CreatedAt, UpdatedAt: info.UpdatedAt}},
+	}
+}
+
+func catalogBuildStatus(build infra.TemplateBuild) string {
+	if !build.Submitted {
+		return "waiting"
+	}
+	switch build.Phase {
+	case string(v1alpha1.SandboxTemplatePhaseReady):
+		return "ready"
+	case string(v1alpha1.SandboxTemplatePhaseFailed):
+		return "error"
+	case string(v1alpha1.SandboxTemplatePhaseBuilding):
+		return "building"
+	default:
+		return "waiting"
+	}
 }

@@ -214,6 +214,9 @@ func activeTemplateDraft(version *v1alpha1.SandboxTemplate) bool {
 }
 
 func (i *Infra) listTemplateBuilds(ctx context.Context, namespace, name string) ([]v1alpha1.SandboxTemplate, error) {
+	if i.Cache == nil {
+		return nil, managererrors.NewError(managererrors.ErrorUnavailable, "template cache unavailable")
+	}
 	versions := &v1alpha1.SandboxTemplateList{}
 	if err := i.Cache.GetClient().List(ctx, versions, client.InNamespace(namespace), client.MatchingLabels{v1alpha1.LabelTemplateName: name}); err != nil {
 		return nil, templateError(err, "list builds of template %s", name)
@@ -356,7 +359,7 @@ func (i *Infra) templateVersion(ctx context.Context, namespace, name, buildID st
 		return nil, templateError(err, "get template build %s", buildID)
 	}
 	current := version.Labels[v1alpha1.LabelTemplateName]
-	if current == "" || name != "" && current != name || version.DeletionTimestamp != nil {
+	if current == "" || name != "" && current != name || version.DeletionTimestamp != nil || version.Annotations[sandboxtemplate.CleanupAnnotation] != "" {
 		return nil, managererrors.NewError(managererrors.ErrorNotFound, "template build %s not found", buildID)
 	}
 	return version, nil
@@ -391,7 +394,7 @@ func (i *Infra) templateScopeLabels(namespace string) (map[string]string, error)
 
 // consumableTemplateBuild reports a Ready Build whose published definition or artifact can be delivered.
 func consumableTemplateBuild(version *v1alpha1.SandboxTemplate) bool {
-	if version.DeletionTimestamp != nil || version.Status.Phase != v1alpha1.SandboxTemplatePhaseReady ||
+	if version.DeletionTimestamp != nil || version.Annotations[sandboxtemplate.CleanupAnnotation] != "" || version.Status.Phase != v1alpha1.SandboxTemplatePhaseReady ||
 		version.Status.ObservedGeneration != version.Generation || !sandboxtemplate.IsSubmitted(version) {
 		return false
 	}
@@ -410,8 +413,20 @@ func templateBuildFromVersion(version *v1alpha1.SandboxTemplate) infra.TemplateB
 		BuildID:   version.Name,
 		UID:       string(version.UID),
 		Submitted: sandboxtemplate.IsSubmitted(version),
-		Deleting:  version.DeletionTimestamp != nil,
+		Deleting:  version.DeletionTimestamp != nil || version.Annotations[sandboxtemplate.CleanupAnnotation] != "",
 		Phase:     string(version.Status.Phase),
+		CreatedAt: version.CreationTimestamp.Time,
+	}
+	if version.Spec.Template != nil {
+		containers := version.Spec.Template.Spec.Containers
+		build.Resources = claim.CalculateResourceFromContainers(containers)
+		if len(containers) == 1 {
+			resources := containers[0].Resources
+			cpu, cpuExact := resources.Requests.Cpu().AsInt64()
+			memory, memoryExact := resources.Requests.Memory().AsInt64()
+			build.ProjectionValid = equality.Semantic.DeepEqual(resources.Requests, resources.Limits) &&
+				cpuExact && memoryExact && cpu > 0 && memory > 0 && memory%(1024*1024) == 0
+		}
 	}
 	if version.Status.ObservedGeneration != version.Generation {
 		build.Phase = ""

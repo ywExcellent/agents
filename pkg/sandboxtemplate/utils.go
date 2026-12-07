@@ -31,6 +31,10 @@ const ExecutionIdentityAnnotation = api.E2BPrefix + "template-execution-identity
 // BuildIDPrefix starts every generated template Build ID.
 const BuildIDPrefix = "st-"
 
+// CleanupAnnotation stores the pending template-name deletion operation ID
+// that gates a Version and scopes rollback.
+const CleanupAnnotation = "agents.kruise.io/template-cleanup"
+
 func IsBuildVersion(v *api.SandboxTemplate) bool {
 	return v != nil && v.Labels[api.LabelTemplateName] != ""
 }

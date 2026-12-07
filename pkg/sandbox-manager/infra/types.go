@@ -110,6 +110,21 @@ type CloneSandboxOptions struct {
 // defined in pkg/lifecycle/claim so the neutral claim engine can carry it.
 type TemplateBuild = claim.TemplateBuild
 
+// TemplateEntry projects one template name in the catalog: its default
+// Ready Build or the newest-created Build when none is Ready yet.
+type TemplateEntry struct {
+	Build      TemplateBuild
+	BuildCount int
+}
+
+// TemplateCleanup records a build's pending deletion intent so reference
+// checks can roll it back before any destructive work completes.
+type TemplateCleanup struct {
+	Build    TemplateBuild
+	ID       string
+	Existing bool
+}
+
 type CreateTemplateBuildOptions struct {
 	Namespace        string
 	Name             string

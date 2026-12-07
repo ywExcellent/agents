@@ -147,6 +147,12 @@ type TemplateBuild struct {
 	Message  string
 	// CheckpointID restores a captured Build and is empty for a static definition.
 	CheckpointID string
+	// CreatedAt orders Build projections for catalogs and tag resolution.
+	CreatedAt time.Time
+	// Resources is the build's declared envelope, projected by catalogs.
+	Resources SandboxResource
+	// ProjectionValid marks a Build whose Version can back a catalog entry.
+	ProjectionValid bool
 	// Fence revalidates the pinned build before a sandbox is created; a
 	// non-nil error aborts the attempt.
 	Fence func(ctx context.Context, c client.Client) error
