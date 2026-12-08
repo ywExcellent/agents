@@ -18,6 +18,7 @@ package sandboxtemplate
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -141,4 +142,48 @@ func TestBuildVersionLabel(t *testing.T) {
 			require.Equal(t, tt.build, IsBuildVersion(&api.SandboxTemplate{ObjectMeta: metav1.ObjectMeta{Labels: tt.labels}}))
 		})
 	}
+}
+
+func TestTemplateTagsAnnotation(t *testing.T) {
+	require.Nil(t, TemplateTags(nil))
+	for _, tt := range []struct {
+		name       string
+		annotation string
+		want       map[string]time.Time
+	}{
+		{name: "no annotation"},
+		{name: "empty annotation", annotation: ""},
+		{name: "malformed annotation", annotation: "not json"},
+		{
+			name:       "tags round trip",
+			annotation: `{"v1":"2026-12-08T10:00:00.5Z","latest":"2026-12-08T11:00:00Z"}`,
+			want: map[string]time.Time{
+				"v1":     time.Date(2026, 12, 8, 10, 0, 0, 500000000, time.UTC),
+				"latest": time.Date(2026, 12, 8, 11, 0, 0, 0, time.UTC),
+			},
+		},
+		{name: "empty object", annotation: "{}", want: map[string]time.Time{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			version := &api.SandboxTemplate{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{TemplateTagsAnnotation: tt.annotation}}}
+			require.Equal(t, tt.want, TemplateTags(version))
+		})
+	}
+}
+
+func TestMarshalTemplateTags(t *testing.T) {
+	encoded, err := MarshalTemplateTags(nil)
+	require.NoError(t, err)
+	require.Empty(t, encoded)
+	encoded, err = MarshalTemplateTags(map[string]time.Time{})
+	require.NoError(t, err)
+	require.Empty(t, encoded)
+
+	tags := map[string]time.Time{"v1": time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)}
+	encoded, err = MarshalTemplateTags(tags)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"v1":"2026-12-08T10:00:00Z"}`, encoded)
+
+	version := &api.SandboxTemplate{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{TemplateTagsAnnotation: encoded}}}
+	require.Equal(t, tags, TemplateTags(version))
 }

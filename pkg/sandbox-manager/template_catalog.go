@@ -68,9 +68,10 @@ func catalogBuildPreferred(candidate, current infra.TemplateBuild) bool {
 	return candidate.CreatedAt.After(current.CreatedAt) || candidate.CreatedAt.Equal(current.CreatedAt) && candidate.BuildID > current.BuildID
 }
 
-// GetCatalogTemplate uses the same Ready selection and ambiguity policy as delivery.
-func (m *SandboxManager) GetCatalogTemplate(ctx context.Context, poolNamespace, namespace, id string) (*infra.TemplateEntry, error) {
-	build, err := m.ResolveTemplateBuild(ctx, poolNamespace, infra.ResolveTemplateBuildOptions{Namespace: namespace, Name: id})
+// GetCatalogTemplate uses the same Ready selection and ambiguity policy as
+// delivery; a non-empty tag restricts the selection to that tag's holders.
+func (m *SandboxManager) GetCatalogTemplate(ctx context.Context, poolNamespace, namespace, name, tag string) (*infra.TemplateEntry, error) {
+	build, err := m.ResolveTemplateBuild(ctx, poolNamespace, infra.ResolveTemplateBuildOptions{Namespace: namespace, Name: name, Tag: tag})
 	if err != nil || build == nil {
 		return nil, err
 	}

@@ -19,10 +19,13 @@ package e2b
 import (
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/util/validation"
 
@@ -51,15 +54,19 @@ func (sc *Controller) ReserveTemplate(r *http.Request) (web.ApiResponse[models.T
 	if apiErr := decodeTemplateRequest(r, &request); apiErr != nil {
 		return response, apiErr
 	}
-	name, apiErr := templateName(request.Name)
+	name, tag, apiErr := templateRef(request.Name)
 	if apiErr != nil {
 		return response, apiErr
+	}
+	if tag != "" {
+		return response, badRequest("reserve name must not carry a tag; use the tags field")
 	}
 	if request.Alias != "" || request.TeamID != "" || request.MinFreeDiskMB != nil {
 		return response, badRequest("alias, teamID, and minFreeDiskMb are not supported")
 	}
-	if len(request.Tags) > 1 || len(request.Tags) == 1 && request.Tags[0] != "default" {
-		return response, badRequest("only the default tag is supported")
+	tags, apiErr := templateRequestTags(request.Tags)
+	if apiErr != nil {
+		return response, apiErr
 	}
 	cpu, memory := 1, 1024
 	if request.CPUCount != nil {
@@ -72,13 +79,13 @@ func (sc *Controller) ReserveTemplate(r *http.Request) (web.ApiResponse[models.T
 		return response, badRequest("cpuCount and memoryMB must be positive integers")
 	}
 	build, err := sc.manager.CreateTemplateBuild(r.Context(), infra.CreateTemplateBuildOptions{
-		Namespace: sc.templateNamespace(user), Name: name, CPUCount: int64(cpu), MemoryMB: int64(memory), Runtimes: runtimes,
+		Namespace: sc.templateNamespace(user), Name: name, CPUCount: int64(cpu), MemoryMB: int64(memory), Runtimes: runtimes, Tags: tags,
 	})
 	if err != nil {
 		return response, templateAPIError(err)
 	}
 	return web.ApiResponse[models.TemplateRequestResponseV3]{Code: http.StatusAccepted, Body: models.TemplateRequestResponseV3{
-		TemplateID: name, BuildID: build.BuildID, Public: false, Names: []string{name}, Tags: []string{"default"}, Aliases: []string{},
+		TemplateID: name, BuildID: build.BuildID, Public: false, Names: []string{name}, Tags: templateResponseTags(build.Tags), Aliases: []string{},
 	}}, nil
 }
 
@@ -220,12 +227,62 @@ func (sc *Controller) templateNamespace(user *models.CreatedTeamAPIKey) string {
 	return utils.DefaultSandboxDeployNamespace
 }
 
-func templateName(value string) (string, *web.ApiError) {
-	name := strings.TrimSuffix(value, ":default")
-	if name == "tags" || len(validation.IsDNS1123Label(name)) > 0 {
-		return "", badRequest("template name must be a DNS label other than tags; only :default is supported")
+// splitTemplateRef splits a template reference at its first colon: the name
+// part cannot contain one because it stays within DNS-label rules, and the
+// reserved tag "default" reads as no tag.
+func splitTemplateRef(value string) (name, tag string) {
+	name, tag, _ = strings.Cut(value, ":")
+	if tag == "default" || tag == "" {
+		return name, ""
 	}
-	return name, nil
+	return name, tag
+}
+
+// templateRef validates a template reference: a DNS-label name other than
+// the reserved "tags" and "aliases", plus one optional free-form tag.
+func templateRef(value string) (name, tag string, apiErr *web.ApiError) {
+	name, tag, hasTag := strings.Cut(value, ":")
+	if hasTag && tag == "" {
+		return "", "", badRequest("template tag must not be empty")
+	}
+	if tag == "default" {
+		tag = ""
+	}
+	if name == "tags" || name == "aliases" || len(validation.IsDNS1123Label(name)) > 0 {
+		return "", "", badRequest("template name must be a DNS label other than tags and aliases")
+	}
+	return name, tag, nil
+}
+
+// templateName returns the validated name of a template reference, ignoring
+// any tag it carries.
+func templateName(value string) (string, *web.ApiError) {
+	name, _, apiErr := templateRef(value)
+	return name, apiErr
+}
+
+// templateRequestTags normalizes requested tags: "default" is reserved and
+// normalized away, duplicates collapse, and an empty tag is rejected.
+func templateRequestTags(requested []string) ([]string, *web.ApiError) {
+	tags := make([]string, 0, len(requested))
+	for _, tag := range requested {
+		if tag == "" {
+			return nil, badRequest("template tags must not be empty")
+		}
+		if tag == "default" {
+			continue
+		}
+		if !slices.Contains(tags, tag) {
+			tags = append(tags, tag)
+		}
+	}
+	return tags, nil
+}
+
+// templateResponseTags lists a template's tags with "default" always first.
+func templateResponseTags(tags map[string]time.Time) []string {
+	response := []string{"default"}
+	return append(response, slices.Sorted(maps.Keys(tags))...)
 }
 
 func templateBuildHeaders(r *http.Request) ([]string, bool, *web.ApiError) {

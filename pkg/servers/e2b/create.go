@@ -100,8 +100,12 @@ func (sc *Controller) CreateSandbox(r *http.Request) (web.ApiResponse[*models.Sa
 	}
 	namespace := sc.getNamespaceOfUser(user)
 	log.Info("create sandbox request received", "request", request)
+	// The split is lenient: pool and checkpoint names never carry a tag and
+	// pass through unchanged, so an unresolvable name still falls through to
+	// the pool and checkpoint lookups below.
+	templateName, templateTag := splitTemplateRef(request.TemplateID)
 	build, err := sc.manager.ResolveTemplateBuild(ctx, namespace, infra.ResolveTemplateBuildOptions{
-		Namespace: sc.templateNamespace(user), Name: strings.TrimSuffix(request.TemplateID, ":default"),
+		Namespace: sc.templateNamespace(user), Name: templateName, Tag: templateTag,
 	})
 	if err != nil {
 		return web.ApiResponse[*models.Sandbox]{}, mapInfraErrorToApiError(err)

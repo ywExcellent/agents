@@ -149,6 +149,12 @@ type TemplateBuild struct {
 	CheckpointID string
 	// CreatedAt orders Build projections for catalogs and tag resolution.
 	CreatedAt time.Time
+	// Tags maps each held free-form tag to its assignment time. The catalog
+	// and tag listings project it; the claim engine ignores it.
+	Tags map[string]time.Time
+	// FinishedAt is the BuildReady transition time of a converged Ready
+	// Build; nil otherwise. Tag assignments project it.
+	FinishedAt *time.Time
 	// Resources is the build's declared envelope, projected by catalogs.
 	Resources SandboxResource
 	// ProjectionValid marks a Build whose Version can back a catalog entry.

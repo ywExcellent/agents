@@ -73,6 +73,17 @@ func (sc *Controller) registerRoutes() {
 	RegisterE2BRoute(sc.mux, http.MethodGet, "/templates/{templateID}", sc.GetTemplate, sc.CheckBusinessReady, sc.CheckApiKey)
 	RegisterE2BRoute(sc.mux, http.MethodDelete, "/templates/{templateID}", sc.DeleteTemplate, sc.CheckBusinessReady, sc.CheckApiKey)
 	RegisterE2BRoute(sc.mux, http.MethodGet, "/templates/aliases/{alias}", sc.GetTemplateAlias, sc.CheckBusinessReady, sc.CheckApiKey)
+	RegisterE2BRoute(sc.mux, http.MethodPost, "/templates/tags", sc.AssignTemplateTags, sc.CheckBusinessReady, sc.CheckApiKey)
+	RegisterE2BRoute(sc.mux, http.MethodDelete, "/templates/tags", sc.RemoveTemplateTags, sc.CheckBusinessReady, sc.CheckApiKey)
+	// /templates/{templateID}/tags cannot be registered beside
+	// /templates/aliases/{alias}: the ServeMux patterns tie on specificity.
+	// The alias route stays specific and GetTemplateTagList dispatches every
+	// other three-segment qualifier, of which only "tags" is defined.
+	RegisterE2BRoute(sc.mux, http.MethodGet, "/templates/{templateID}/{qualifier}", sc.GetTemplateTagList, sc.CheckBusinessReady, sc.CheckApiKey)
+	RegisterE2BRoute(sc.mux, http.MethodGet, "/templates/{templateID}/tags/groups", sc.ListTemplateTagGroups, sc.CheckBusinessReady, sc.CheckApiKey)
+	RegisterE2BRoute(sc.mux, http.MethodGet, "/templates/{templateID}/tags/count", sc.CountTemplateTags, sc.CheckBusinessReady, sc.CheckApiKey)
+	RegisterE2BRoute(sc.mux, http.MethodGet, "/templates/{templateID}/tags/exists", sc.TemplateTagExists, sc.CheckBusinessReady, sc.CheckApiKey)
+	RegisterE2BRoute(sc.mux, http.MethodGet, "/templates/{templateID}/tags/{tag}/assignments", sc.ListTemplateTagAssignments, sc.CheckBusinessReady, sc.CheckApiKey)
 	RegisterE2BRoute(sc.mux, http.MethodGet, "/browser/{sandboxID}/json/version", sc.BrowserUse, sc.CheckBusinessReady, sc.CheckApiKey)
 
 	// Volume management endpoints

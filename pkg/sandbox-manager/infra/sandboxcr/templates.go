@@ -75,6 +75,18 @@ func (i *Infra) CreateTemplateBuild(ctx context.Context, opts infra.CreateTempla
 			Runtimes: slices.Clone(runtimes),
 		},
 	}
+	if len(opts.Tags) > 0 {
+		tags := make(map[string]time.Time, len(opts.Tags))
+		assignedAt := time.Now()
+		for _, tag := range opts.Tags {
+			tags[tag] = assignedAt
+		}
+		encoded, err := sandboxtemplate.MarshalTemplateTags(tags)
+		if err != nil {
+			return infra.TemplateBuild{}, managererrors.WrapError(managererrors.ErrorBadRequest, err, "encode template build %s tags", opts.BuildID)
+		}
+		version.Annotations = map[string]string{sandboxtemplate.TemplateTagsAnnotation: encoded}
+	}
 	c := i.Cache.GetClient()
 	if err := c.Create(ctx, version); err != nil {
 		return infra.TemplateBuild{}, templateError(err, "create template build %s", opts.BuildID)
@@ -318,11 +330,14 @@ func (i *Infra) ResolveTemplateBuild(ctx context.Context, opts infra.ResolveTemp
 		build := templateBuildFromVersion(version)
 		return &build, nil
 	}
-	versions, err := i.listTemplateBuilds(ctx, opts.Namespace, opts.Name)
+	versions, err := i.listTemplateBuildsForResolution(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
 	if len(versions) == 0 {
+		if opts.Tag != "" {
+			return nil, managererrors.NewError(managererrors.ErrorNotFound, "template %s tag %s has no Ready build", opts.Name, opts.Tag)
+		}
 		return nil, nil
 	}
 	var selected *v1alpha1.SandboxTemplate
@@ -338,10 +353,31 @@ func (i *Infra) ResolveTemplateBuild(ctx context.Context, opts infra.ResolveTemp
 		}
 	}
 	if selected == nil {
+		if opts.Tag != "" {
+			return nil, managererrors.NewError(managererrors.ErrorNotFound, "template %s tag %s has no Ready build", opts.Name, opts.Tag)
+		}
 		return nil, managererrors.NewError(managererrors.ErrorNotFound, "template %s has no Ready build", opts.Name)
 	}
 	build := templateBuildFromVersion(selected)
 	return &build, nil
+}
+
+// listTemplateBuildsForResolution scopes the name's Builds to the tag's
+// holders through the tag field index when a tag is requested.
+func (i *Infra) listTemplateBuildsForResolution(ctx context.Context, opts infra.ResolveTemplateBuildOptions) ([]v1alpha1.SandboxTemplate, error) {
+	if opts.Tag == "" {
+		return i.listTemplateBuilds(ctx, opts.Namespace, opts.Name)
+	}
+	if i.Cache == nil {
+		return nil, managererrors.NewError(managererrors.ErrorUnavailable, "template cache unavailable")
+	}
+	versions := &v1alpha1.SandboxTemplateList{}
+	if err := i.Cache.GetClient().List(ctx, versions, client.InNamespace(opts.Namespace),
+		client.MatchingLabels{v1alpha1.LabelTemplateName: opts.Name},
+		client.MatchingFields{infracache.IndexTemplateTags: opts.Tag}); err != nil {
+		return nil, templateError(err, "list builds of template %s holding tag %s", opts.Name, opts.Tag)
+	}
+	return versions.Items, nil
 }
 
 // templateVersion reads a non-deleting Build Version, of the named template when name is set.
@@ -416,6 +452,7 @@ func templateBuildFromVersion(version *v1alpha1.SandboxTemplate) infra.TemplateB
 		Deleting:  version.DeletionTimestamp != nil || version.Annotations[sandboxtemplate.CleanupAnnotation] != "",
 		Phase:     string(version.Status.Phase),
 		CreatedAt: version.CreationTimestamp.Time,
+		Tags:      sandboxtemplate.TemplateTags(version),
 	}
 	if version.Spec.Template != nil {
 		containers := version.Spec.Template.Spec.Containers
@@ -432,6 +469,10 @@ func templateBuildFromVersion(version *v1alpha1.SandboxTemplate) infra.TemplateB
 		build.Phase = ""
 	} else if condition := meta.FindStatusCondition(version.Status.Conditions, v1alpha1.SandboxTemplateConditionBuildReady); condition != nil {
 		build.Message = condition.Message
+		if build.Phase == string(v1alpha1.SandboxTemplatePhaseReady) {
+			finishedAt := condition.LastTransitionTime.Time
+			build.FinishedAt = &finishedAt
+		}
 	}
 	for _, artifact := range version.Status.Artifacts {
 		if artifact.Type == v1alpha1.SandboxTemplateArtifactCheckpoint {

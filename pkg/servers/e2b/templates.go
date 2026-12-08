@@ -89,8 +89,8 @@ func (sc *Controller) GetTemplate(r *http.Request) (web.ApiResponse[*models.Temp
 	namespace := sc.getNamespaceOfUser(user)
 	log.Info("will get template", "user", user.Name, "userID", user.ID, "templateID", templateID, "namespace", namespace)
 	// Legacy pool names that are not template names keep the existing lookup.
-	if catalogID, apiErr := templateName(templateID); apiErr == nil {
-		entry, err := sc.manager.GetCatalogTemplate(r.Context(), namespace, sc.templateNamespace(user), catalogID)
+	if catalogName, catalogTag, apiErr := templateRef(templateID); apiErr == nil {
+		entry, err := sc.manager.GetCatalogTemplate(r.Context(), namespace, sc.templateNamespace(user), catalogName, catalogTag)
 		if err != nil {
 			if errors.GetErrCode(err) == errors.ErrorUnavailable {
 				return web.ApiResponse[*models.Template]{}, &web.ApiError{Code: http.StatusInternalServerError, Message: "Cache not available"}
@@ -266,7 +266,8 @@ func templateBuildStatus(tmpl infra.TemplateInfo) string {
 	return "ready"
 }
 
-// GetTemplateAlias answers existence independently of Build readiness.
+// GetTemplateAlias answers existence independently of Build readiness. A
+// reference carrying a tag instead asks the tag's ready-scoped existence.
 func (sc *Controller) GetTemplateAlias(r *http.Request) (web.ApiResponse[models.TemplateAliasResponse], *web.ApiError) {
 	var response web.ApiResponse[models.TemplateAliasResponse]
 	user := GetUserFromContext(r.Context())
@@ -275,12 +276,20 @@ func (sc *Controller) GetTemplateAlias(r *http.Request) (web.ApiResponse[models.
 	}
 	alias := r.PathValue("alias")
 	exists := false
-	if id, apiErr := templateName(alias); apiErr == nil {
-		found, err := sc.manager.TemplateExists(r.Context(), sc.templateNamespace(user), id)
-		if err != nil {
-			return response, templateAPIError(err)
+	if id, tag, apiErr := templateRef(alias); apiErr == nil {
+		if tag != "" {
+			found, err := sc.manager.TemplateTagExists(r.Context(), sc.templateNamespace(user), id, tag)
+			if err != nil {
+				return response, templateAPIError(err)
+			}
+			exists, alias = found, id
+		} else {
+			found, err := sc.manager.TemplateExists(r.Context(), sc.templateNamespace(user), id)
+			if err != nil {
+				return response, templateAPIError(err)
+			}
+			exists, alias = found, id
 		}
-		exists, alias = found, id
 	}
 	if !exists {
 		hasTemplate, err := sc.manager.GetInfra().HasTemplate(r.Context(), infra.HasTemplateOptions{Namespace: sc.getNamespaceOfUser(user), Name: alias})

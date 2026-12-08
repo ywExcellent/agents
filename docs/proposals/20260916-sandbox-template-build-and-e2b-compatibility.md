@@ -287,8 +287,11 @@ owns what.
   or Checkpoint name in the same namespace. Reservation and SandboxSet
   admission check both directions against the namespace-scoped Version
   labels. A collision is never resolved by implicit precedence.
-- **Reserved names.** The name `tags` is reserved. A template name may
-  carry at most one `:tag` suffix. T and B are not Kubernetes UIDs.
+- **Reserved names.** The names `tags` and `aliases` are reserved: the
+  former answers the tag routes, and the latter keeps
+  `/templates/{T}/tags` addressable beside `/templates/aliases/{alias}`.
+  A template name may carry at most one `:tag` suffix. T and B are not
+  Kubernetes UIDs.
 - **Every Version is independent.** It owns its Build Sandbox and its
   Checkpoint through its UID. Group membership comes only from the
   immutable template-name label. There is no group resource, no

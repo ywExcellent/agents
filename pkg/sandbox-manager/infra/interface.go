@@ -251,6 +251,13 @@ type Infrastructure interface {
 	// ResolveTemplateBuild returns the Ready Build selected by name or pinned by
 	// ID; nil means no such Build, and a not-found error means none is Ready.
 	ResolveTemplateBuild(ctx context.Context, opts ResolveTemplateBuildOptions) (*TemplateBuild, error)
+	// AssignTemplateBuildTags merges the given tags into one named Build's tag
+	// annotation and returns the updated Build; tags the Build already holds
+	// keep their assignment time.
+	AssignTemplateBuildTags(ctx context.Context, opts AssignTemplateBuildTagsOptions) (TemplateBuild, error)
+	// RemoveTemplateBuildTags deletes the named tags from every non-deleting
+	// Build of the template name.
+	RemoveTemplateBuildTags(ctx context.Context, opts RemoveTemplateBuildTagsOptions) error
 	// InitializeTemplateSandbox selects the template name's active Draft, waits for
 	// its placeholder sandbox, binds its execution identity, and prepares its runtime token.
 	InitializeTemplateSandbox(ctx context.Context, namespace, name, token string) (Sandbox, error)

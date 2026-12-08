@@ -29,6 +29,7 @@ import (
 	"github.com/openkruise/agents/pkg/discovery"
 	"github.com/openkruise/agents/pkg/sandboxid"
 	"github.com/openkruise/agents/pkg/sandboxstate"
+	"github.com/openkruise/agents/pkg/sandboxtemplate"
 	"github.com/openkruise/agents/pkg/utils"
 )
 
@@ -41,6 +42,7 @@ var (
 	IndexCheckpointID           = "checkpointID"
 	IndexVolumeName             = "volumeName"
 	IndexTrafficPolicySandboxID = "trafficPolicySandboxID"
+	IndexTemplateTags           = "templateTags"
 
 	trafficPolicyKind = agentsv1alpha1.GroupVersion.WithKind("TrafficPolicy")
 )
@@ -178,6 +180,25 @@ func GetIndexFuncs() []IndexFunc {
 					return []string{pvc.Spec.VolumeName}
 				}
 				return nil
+			},
+		},
+		{
+			Obj:       &agentsv1alpha1.SandboxTemplate{},
+			FieldName: IndexTemplateTags,
+			Extract: func(obj client.Object) []string {
+				template, ok := obj.(*agentsv1alpha1.SandboxTemplate)
+				if !ok {
+					return nil
+				}
+				tags := sandboxtemplate.TemplateTags(template)
+				if len(tags) == 0 {
+					return nil
+				}
+				keys := make([]string, 0, len(tags))
+				for tag := range tags {
+					keys = append(keys, tag)
+				}
+				return keys
 			},
 		},
 		{

@@ -80,7 +80,7 @@ func TestTemplateBuildValidation(t *testing.T) {
 		}
 	})
 	t.Run("names", func(t *testing.T) {
-		for _, tt := range []struct{ value, want string }{{"app", "app"}, {"app:default", "app"}, {"tags", ""}, {"INVALID", ""}, {"app:latest", ""}, {"", ""}, {strings.Repeat("a", 64), ""}} {
+		for _, tt := range []struct{ value, want string }{{"app", "app"}, {"app:default", "app"}, {"app:latest", "app"}, {"tags", ""}, {"aliases", ""}, {"INVALID", ""}, {"app:", ""}, {"", ""}, {strings.Repeat("a", 64), ""}} {
 			t.Run(tt.value, func(t *testing.T) {
 				got, err := templateName(tt.value)
 				if tt.want == "" {
@@ -158,7 +158,7 @@ func TestTemplateBuildHandlerRejections(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		body map[string]any
-	}{{"alias", map[string]any{"name": "app", "alias": "alias"}}, {"teamID", map[string]any{"name": "app", "teamID": "team"}}, {"disk", map[string]any{"name": "app", "minFreeDiskMb": 1}}, {"tag", map[string]any{"name": "app", "tags": []string{"latest"}}}, {"tags", map[string]any{"name": "app", "tags": []string{"default", "default"}}}, {"zero cpu", map[string]any{"name": "app", "cpuCount": 0}}, {"negative memory", map[string]any{"name": "app", "memoryMB": -1}}, {"memory overflow", map[string]any{"name": "app", "memoryMB": int64(1 << 43)}}, {"invalid name", map[string]any{"name": "tags"}}, {"unknown", map[string]any{"name": "app", "unknown": true}}} {
+	}{{"alias", map[string]any{"name": "app", "alias": "alias"}}, {"teamID", map[string]any{"name": "app", "teamID": "team"}}, {"disk", map[string]any{"name": "app", "minFreeDiskMb": 1}}, {"name tag", map[string]any{"name": "app:latest"}}, {"empty tag", map[string]any{"name": "app", "tags": []string{"latest", ""}}}, {"zero cpu", map[string]any{"name": "app", "cpuCount": 0}}, {"negative memory", map[string]any{"name": "app", "memoryMB": -1}}, {"memory overflow", map[string]any{"name": "app", "memoryMB": int64(1 << 43)}}, {"invalid name", map[string]any{"name": "tags"}}, {"reserved aliases name", map[string]any{"name": "aliases"}}, {"unknown", map[string]any{"name": "app", "unknown": true}}} {
 		t.Run("reserve "+tt.name, func(t *testing.T) {
 			_, e := sc.ReserveTemplate(NewRequest(t, nil, tt.body, nil, adminTestUser()))
 			require.NotNil(t, e)

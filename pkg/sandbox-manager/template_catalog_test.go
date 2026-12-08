@@ -199,7 +199,7 @@ func TestTemplateCatalogReadErrors(t *testing.T) {
 			case "exists":
 				_, err = m.TemplateExists(t.Context(), "team-a", "app")
 			case "details", "count":
-				_, err = m.GetCatalogTemplate(t.Context(), "pools", "team-a", "app")
+				_, err = m.GetCatalogTemplate(t.Context(), "pools", "team-a", "app", "")
 			case "delete":
 				_, err = m.DeleteCatalogTemplate(t.Context(), "pools", "team-a", "app")
 			}
@@ -256,7 +256,7 @@ func TestTemplateCatalogSelection(t *testing.T) {
 			assert.Equal(t, tt.want, entries[0].Build.BuildID)
 			assert.Equal(t, tt.count, entries[0].BuildCount)
 			if tt.older == v1alpha1.SandboxTemplatePhaseReady || tt.newer == v1alpha1.SandboxTemplatePhaseReady && !tt.deleting {
-				entry, err := m.GetCatalogTemplate(t.Context(), "pools", "team-a", "app")
+				entry, err := m.GetCatalogTemplate(t.Context(), "pools", "team-a", "app", "")
 				require.NoError(t, err)
 				require.NotNil(t, entry)
 				assert.Equal(t, tt.want, entry.Build.BuildID)
@@ -303,7 +303,7 @@ func TestTemplateCatalogExistenceAndDetails(t *testing.T) {
 			if tt.id == "" {
 				return
 			}
-			entry, err := m.GetCatalogTemplate(t.Context(), "pools", tt.namespace, tt.id)
+			entry, err := m.GetCatalogTemplate(t.Context(), "pools", tt.namespace, tt.id, "")
 			if tt.code != "" {
 				assert.Equal(t, tt.code, managererrors.GetErrCode(err))
 				return
