@@ -31,6 +31,7 @@ type ApiV1alpha1Interface interface {
 	CommitsGetter
 	GlobalSecurityProfilesGetter
 	GlobalTrafficPoliciesGetter
+	ImageAccelerationBuildersGetter
 	PoolAutoscalersGetter
 	SandboxesGetter
 	SandboxClaimsGetter
@@ -61,6 +62,10 @@ func (c *ApiV1alpha1Client) GlobalSecurityProfiles() GlobalSecurityProfileInterf
 
 func (c *ApiV1alpha1Client) GlobalTrafficPolicies() GlobalTrafficPolicyInterface {
 	return newGlobalTrafficPolicies(c)
+}
+
+func (c *ApiV1alpha1Client) ImageAccelerationBuilders() ImageAccelerationBuilderInterface {
+	return newImageAccelerationBuilders(c)
 }
 
 func (c *ApiV1alpha1Client) PoolAutoscalers(namespace string) PoolAutoscalerInterface {

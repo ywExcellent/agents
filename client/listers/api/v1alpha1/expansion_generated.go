@@ -41,6 +41,10 @@ type GlobalSecurityProfileListerExpansion interface{}
 // GlobalTrafficPolicyLister.
 type GlobalTrafficPolicyListerExpansion interface{}
 
+// ImageAccelerationBuilderListerExpansion allows custom methods to be added to
+// ImageAccelerationBuilderLister.
+type ImageAccelerationBuilderListerExpansion interface{}
+
 // PoolAutoscalerListerExpansion allows custom methods to be added to
 // PoolAutoscalerLister.
 type PoolAutoscalerListerExpansion interface{}

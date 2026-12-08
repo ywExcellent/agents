@@ -31,6 +31,8 @@ type Interface interface {
 	GlobalSecurityProfiles() TypedGlobalSecurityProfileInformer
 	// GlobalTrafficPolicies returns a GlobalTrafficPolicyInformer.
 	GlobalTrafficPolicies() TypedGlobalTrafficPolicyInformer
+	// ImageAccelerationBuilders returns a ImageAccelerationBuilderInformer.
+	ImageAccelerationBuilders() TypedImageAccelerationBuilderInformer
 	// PoolAutoscalers returns a PoolAutoscalerInformer.
 	PoolAutoscalers() TypedPoolAutoscalerInformer
 	// Sandboxes returns a SandboxInformer.
@@ -80,6 +82,11 @@ func (v *version) GlobalSecurityProfiles() TypedGlobalSecurityProfileInformer {
 // GlobalTrafficPolicies returns a TypedGlobalTrafficPolicyInformer.
 func (v *version) GlobalTrafficPolicies() TypedGlobalTrafficPolicyInformer {
 	return &globalTrafficPolicyInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
+}
+
+// ImageAccelerationBuilders returns a TypedImageAccelerationBuilderInformer.
+func (v *version) ImageAccelerationBuilders() TypedImageAccelerationBuilderInformer {
+	return &imageAccelerationBuilderInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
 // PoolAutoscalers returns a TypedPoolAutoscalerInformer.

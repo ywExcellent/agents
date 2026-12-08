@@ -117,6 +117,22 @@ rules:
 - apiGroups:
   - agents.kruise.io
   resources:
+  - imageaccelerationbuilders
+  verbs:
+  - create
+  - get
+  - list
+  - watch
+- apiGroups:
+  - agents.kruise.io
+  resources:
+  - imageaccelerationbuilders/status
+  verbs:
+  - get
+  - patch
+- apiGroups:
+  - agents.kruise.io
+  resources:
   - sandboxclaims
   verbs:
   - delete
