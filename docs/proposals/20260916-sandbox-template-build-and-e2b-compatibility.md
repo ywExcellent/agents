@@ -60,7 +60,7 @@ does:
 4. **Build.** A controller swaps the placeholder image for Alice's image
    in that same sandbox, runs each step exactly once, then saves a
    checkpoint of the resulting filesystem. Alice polls a status endpoint
-   until it says `ready`. If Alice switched on image acceleration, a
+   until it says `ready`. If Alice switched on artifacts acceleration, a
    provider warms the image in the background; that never delays the
    build.
 5. **Use.** Alice creates sandboxes from the template. Each sandbox is
@@ -96,7 +96,7 @@ Every term below is used many times. Each has exactly one meaning here.
 | **`/blobs`** | The scratch folder (an emptyDir) inside the Build Sandbox where uploads are stored. |
 | **Group** | All Versions in one namespace that carry the same template-name label. There is no group object; the label is the group. |
 | **Tag** | A movable pointer to one Build, addressed as `name:tag`. It resolves to the latest-created Ready holder. `default` is the reserved tag meaning "no tag". |
-| **ImageAccelerationBuilder** | A cluster-scoped resource that asks a provider to accelerate one image. Best-effort and asynchronous; it never blocks Ready. |
+| **ArtifactsAccelerationBuilder** | A cluster-scoped resource that asks a provider to accelerate one image. Best-effort and asynchronous; it never blocks Ready. |
 
 ## Summary
 
@@ -157,8 +157,8 @@ It does not own, read, or create any name-level resource.
 3. Custom Template APIs, warm pools, companion SandboxSets, explicit
    rebuild APIs, and picking historical Builds. A namespace-scoped group
    may freely hold multiple independent Versions meanwhile.
-4. Image acceleration is in scope through the shared
-   `ImageAccelerationBuilder` resource and controller. Providers remain
+4. Artifacts acceleration is in scope through the shared
+   `ArtifactsAccelerationBuilder` resource and controller. Providers remain
    deployment-specific. A deployment without a provider keeps Builders
    Pending. Acceleration stays best-effort and is never a Ready
    prerequisite.
@@ -401,42 +401,42 @@ type SandboxTemplateArtifact struct {
    submission, the definition and any published artifact reference are
    immutable.
 
-### Image Acceleration Builder
+### Artifacts Acceleration Builder
 
 This is one new, tiny, cluster-wide resource. It says "please accelerate
 this image"; it is not the provider's artifact itself.
 
 ```go
-type ImageAccelerationBuilderPhase string
+type ArtifactsAccelerationBuilderPhase string
 
 const (
-    ImageAccelerationBuilderPending  ImageAccelerationBuilderPhase = "Pending"
-    ImageAccelerationBuilderCreating ImageAccelerationBuilderPhase = "Creating"
-    ImageAccelerationBuilderReady    ImageAccelerationBuilderPhase = "Ready"
-    ImageAccelerationBuilderFailed   ImageAccelerationBuilderPhase = "Failed"
+    ArtifactsAccelerationBuilderPending  ArtifactsAccelerationBuilderPhase = "Pending"
+    ArtifactsAccelerationBuilderCreating ArtifactsAccelerationBuilderPhase = "Creating"
+    ArtifactsAccelerationBuilderReady    ArtifactsAccelerationBuilderPhase = "Ready"
+    ArtifactsAccelerationBuilderFailed   ArtifactsAccelerationBuilderPhase = "Failed"
 )
 
-type ImageAccelerationBuilderSpec struct {
+type ArtifactsAccelerationBuilderSpec struct {
     Image string
 }
 
-type ImageAccelerationBuilderStatus struct {
+type ArtifactsAccelerationBuilderStatus struct {
     ObservedGeneration int64
-    Phase              ImageAccelerationBuilderPhase
+    Phase              ArtifactsAccelerationBuilderPhase
     Conditions         []metav1.Condition
 }
 
-type ImageAccelerationBuilder struct {
+type ArtifactsAccelerationBuilder struct {
     metav1.TypeMeta
     metav1.ObjectMeta
-    Spec   ImageAccelerationBuilderSpec
-    Status ImageAccelerationBuilderStatus
+    Spec   ArtifactsAccelerationBuilderSpec
+    Status ArtifactsAccelerationBuilderStatus
 }
 
-type ImageAccelerationBuilderList struct {
+type ArtifactsAccelerationBuilderList struct {
     metav1.TypeMeta
     metav1.ListMeta
-    Items []ImageAccelerationBuilder
+    Items []ArtifactsAccelerationBuilder
 }
 ```
 
@@ -447,7 +447,7 @@ type ImageAccelerationBuilderList struct {
    the four values above. `Conditions` is a map keyed by type.
 3. Before creating a Builder, the controller checks its informer-backed
    image index. An existing Builder is reused whatever its phase is.
-   Concurrent requests share one deterministic `iab-` name.
+   Concurrent requests share one deterministic `aab-` name.
 4. Providers attach their configuration and asynchronous resource identity
    as internal metadata. Configuration is prepared once for a new Builder.
    Provider retries reuse the same persisted inputs and idempotency token.
@@ -503,7 +503,7 @@ of this state lives on the Version itself; nothing is kept elsewhere.
 | Building | Accepted work is executing, or capture is pending. |
 | Ready | Every declared operation completed, and the required artifact and the accepted Version definition were verified. |
 | Failed | Terminal. A confirmed nonzero exit, a timeout, identity loss, an unknown in-flight execution result, or supersession by a newer same-name reservation. Commands are never replayed. The Version remains an immutable failure record after owned-resource cleanup, including when it has no submitted image. |
-| Cleanup marked | Not a new phase. The Kubernetes deletion timestamp marks the Version: owned resources are released by ownerReference garbage collection while any in-flight execution stops at its next step boundary. Blocking of uploads, submissions, queries, and consumption for that Version is protocol-layer behavior; the label never gates the group. |
+| Deleting | Not a new phase. The Kubernetes deletion timestamp marks the Version: owned resources are released by ownerReference garbage collection while any in-flight execution stops at its next step boundary. Blocking of uploads, submissions, queries, and consumption for that Version is protocol-layer behavior; the label never gates the group. |
 
 1. A failed reservation returns an error; no successful Build response is
    returned. Every reservation creates a fresh B. Requests are not
@@ -568,6 +568,7 @@ selects a Build.
 | List | GET `/v2/templates` | Existing SandboxSet entries plus one projected entry per template-name group. The default Ready Version supplies the delivery fields when available; buildStatus follows the newest Build. Supports limit (1–100, default 100) and nextToken, with X-Next-Token when more results exist. Scope is derived from the authenticated team, not a teamID query. |
 | Details (v1) | GET `/templates/{T}` | Existing pool details, or the group's default Ready Version projection. |
 | Details (v2) | GET `/v2/templates/{T}` | Template identity and latest buildStatus, plus defaultBuild only when a Ready Version exists. The template ID is its logical name; tag-qualified names are rejected. |
+| Build history | GET `/templates/{T}/builds` | Visible Builds newest first, including pending and failed Builds; supports statuses, tags, limit and nextToken. Tags identify the effective Ready holders according to the existing latest-created-Ready policy (default remains implicit). |
 | Delete | DELETE `/templates/{T}` | 204 after accepting cleanup of the request-time Version UID set. Delivered Sandboxes and referencing SandboxSets do not block deletion or get deleted. Non-default tag references return 400; new Builds after the selection are unaffected. |
 | Create instance | POST `/sandboxes` | 201 after existing delivery, runtime initialization, and request-level configuration. |
 
@@ -741,9 +742,10 @@ Content-Type: application/json
 2. `x-e2b-kruise-runtime` names one additional runtime. The reserved
    runtime envelope cannot change at submission, and it always includes
    agent-runtime.
-3. `x-e2b-kruise-image-acceleration` accepts a boolean intent only.
-   This stage records the intent; the follow-up implements the optional
-   Builder. Acceleration is asynchronous and never delays Ready.
+3. `x-e2b-kruise-artifacts-acceleration` accepts `true` or `false`.
+   Clients can also send the compatibility alias
+   `x-e2b-kruise-image-acceleration`. Requests that send both headers
+   receive HTTP 400. Acceleration runs asynchronously and never delays Ready.
 4. `force` requests no replay and bypasses no submitted-input
    immutability.
 
@@ -763,7 +765,7 @@ Content-Type: application/json
 
 Which build does a plain name point to? The eligible Ready Version with
 the latest `metadata.creationTimestamp` — not the latest submission, not
-the latest completion. Cleanup-marked or deleting Versions are ineligible.
+the latest completion. Deleting Versions are ineligible.
 A newer Pending or Failed build never replaces an older Ready Version. A
 `name:tag` address resolves the same way, restricted to that tag's
 holders.
@@ -875,10 +877,10 @@ the Status, and never restart the timer.
 | All declared work completed | True | Provisioned or Captured |
 | Terminal failure | False | InvalidDefinition, Interrupted, Timeout, ExecutionFailed, CaptureConflict, or CaptureFailed |
 
-### Optional Image Acceleration
+### Optional Artifacts Acceleration
 
-1. Submitted builds that request `imageAcceleration`, including Ready
-   builds, ensure one `ImageAccelerationBuilder` per business image. The
+1. Submitted builds that request `artifactsAcceleration`, including Ready
+   builds, ensure one `ArtifactsAccelerationBuilder` per business image. The
    immutable definition and artifact references never change for this.
 2. Acceleration is asynchronous. A preparation failure produces a warning
    and blocks neither execution, capture, nor Ready publication. Without a
@@ -1000,7 +1002,7 @@ status:
 | Group with a default Ready static Version | Inline cold-start Sandbox from the Version workload. No companion pool is required or created. |
 | Build ID B of a Ready Version | The same static or captured delivery, pinned to that Build. A name shaped like a Build ID resolves as B first, then as T. |
 | Existing legacy checkpoint ID | Existing clone behavior through its Checkpoint-owned recovery template, when no pool or group resolves the name. |
-| Group without an eligible Ready Version | Rejected. A cleanup-marked Version is never consumed, and a captured Build never falls back to its original image. |
+| Group without an eligible Ready Version | Rejected. A deleting Version is never consumed, and a captured Build never falls back to its original image. |
 
 1. Request-level initialization, environment variables, identity, dynamic
    mounts, resource overrides, and quota/admission stay in their existing
@@ -1243,14 +1245,15 @@ images are approved before the actual-environment run.
 - Fresh delivery environment and token.
 - Per-Version Ready/deletion gates and UID/resource-version safety.
 - Submission-versus-Draft-expiry conflicts.
-- Reference blocking, including existing recovery records.
+- Delivered Sandboxes and referencing SandboxSets survive Version deletion;
+  subsequent consumption of a missing Version fails.
 - Cleanup by owner and target identity rather than historical
   SandboxUID.
 - Confirmed foreground DELETE with UID/resource-version preconditions.
 - Empty informer List not proving deletion.
 - Retained artifacts and temporary-Sandbox cleanup.
 
-### Image acceleration
+### Artifacts acceleration
 
 - Shared Builder schema and cluster scope; creation without a provider
   stays Pending.

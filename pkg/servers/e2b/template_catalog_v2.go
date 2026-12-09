@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	sandbox_manager "github.com/openkruise/agents/pkg/sandbox-manager"
 	"github.com/openkruise/agents/pkg/sandbox-manager/infra"
 	"github.com/openkruise/agents/pkg/servers/e2b/models"
 	"github.com/openkruise/agents/pkg/servers/web"
@@ -170,18 +171,80 @@ func (sc *Controller) GetTemplateV2(r *http.Request) (web.ApiResponse[models.Tem
 	return web.ApiResponse[models.TemplateV2]{Code: http.StatusOK, Body: body}, nil
 }
 
-func parseTemplateQuery(raw, kind string, allowed ...string) (url.Values, *web.ApiError) {
-	values, err := url.ParseQuery(raw)
-	if err != nil {
-		return nil, badRequest("invalid %s query", kind)
-	}
-	for name, occurrences := range values {
-		if !slices.Contains(allowed, name) {
-			return nil, badRequest("query %s is not supported", name)
-		}
-		if len(occurrences) != 1 {
-			return nil, badRequest("query %s must occur once", name)
+func templateBuildFilters(values url.Values) ([]string, []string, *web.ApiError) {
+	var statuses, tags []string
+	if values.Has("statuses") {
+		statuses = strings.Split(values.Get("statuses"), ",")
+		for _, status := range statuses {
+			if !slices.Contains([]string{"building", buildStatusWaiting, buildStatusReady, buildStatusError}, status) {
+				return nil, nil, badRequest("invalid build status %q", status)
+			}
 		}
 	}
-	return values, nil
+	if values.Has("tags") {
+		tags = strings.Split(values.Get("tags"), ",")
+		if len(tags) > 100 || slices.Contains(tags, "") {
+			return nil, nil, badRequest("tags must contain 1 to 100 non-empty values")
+		}
+	}
+	return statuses, tags, nil
+}
+
+func (sc *Controller) ListTemplateBuilds(r *http.Request) (web.ApiResponse[[]models.TemplateBuildWithTags], *web.ApiError) {
+	var response web.ApiResponse[[]models.TemplateBuildWithTags]
+	values, limit, apiErr := parseTemplatePage(r.URL.RawQuery, "statuses", "tags")
+	if apiErr != nil {
+		return response, apiErr
+	}
+	statuses, tags, apiErr := templateBuildFilters(values)
+	if apiErr != nil {
+		return response, apiErr
+	}
+	_, builds, legacy, apiErr := sc.templateHistory(r)
+	if apiErr != nil {
+		return response, apiErr
+	}
+	matches := func(status string, held []string) bool {
+		if len(statuses) != 0 && !slices.Contains(statuses, status) {
+			return false
+		}
+		return len(tags) == 0 || slices.ContainsFunc(tags, func(tag string) bool { return slices.Contains(held, tag) })
+	}
+	items := make([]models.TemplateBuildWithTags, 0, len(builds))
+	if legacy != nil {
+		build := legacyBuildV2(*legacy)
+		held := []string{}
+		if build.Status == buildStatusReady {
+			held = append(held, defaultTag)
+		}
+		if matches(build.Status, held) {
+			items = append(items, models.TemplateBuildWithTags{TemplateBuildV2: build, Tags: held})
+		}
+	}
+	tagsByBuild := sandbox_manager.EffectiveTemplateTags(builds)
+	for _, build := range builds {
+		held := tagsByBuild[build.BuildID]
+		if !matches(catalogBuildStatus(build), held) {
+			continue
+		}
+		if !build.ProjectionValid {
+			return response, badRequest("template build %s cannot be represented", build.BuildID)
+		}
+		if held == nil {
+			held = []string{}
+		}
+		slices.Sort(held)
+		items = append(items, models.TemplateBuildWithTags{TemplateBuildV2: catalogBuildV2(build), Tags: held})
+	}
+	p := pagination.Paginator[models.TemplateBuildWithTags]{
+		Limit: limit, NextToken: values.Get(nextTokenQuery),
+		// Reverse the timestamp key because the shared paginator sorts ascending.
+		GetKey: func(build models.TemplateBuildWithTags) string {
+			return fmt.Sprintf("%016x", ^(uint64(build.CreatedAt.UnixNano()) ^ (uint64(1) << 63)))
+		},
+		GetUniqueKey: func(build models.TemplateBuildWithTags) string { return build.BuildID },
+		Filter:       func(models.TemplateBuildWithTags) bool { return true },
+	}
+	page, token := p.Apply(items)
+	return web.ApiResponse[[]models.TemplateBuildWithTags]{Code: http.StatusOK, Body: page, Headers: templatePageHeaders(token)}, nil
 }

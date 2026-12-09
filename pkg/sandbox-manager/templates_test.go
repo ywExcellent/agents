@@ -105,13 +105,13 @@ func TestSubmitTemplateBuild(t *testing.T) {
 		name, image           string
 		options               *v1alpha1.SandboxTemplateBuildOptions
 		checkpoint            *v1alpha1.CheckpointStrategy
-		imageAcceleration     *v1alpha1.ArtifactsAccelerationStrategy
+		artifactsAcceleration *v1alpha1.ArtifactsAccelerationStrategy
 		code                  managererrors.ErrorCode
 		capture, acceleration bool
 	}{
 		{name: "static", image: "busybox:1.37"},
 		{name: "empty options", image: "busybox:1.37", options: &v1alpha1.SandboxTemplateBuildOptions{}, checkpoint: &v1alpha1.CheckpointStrategy{Enable: true}},
-		{name: "acceleration", image: "busybox:1.37", imageAcceleration: &v1alpha1.ArtifactsAccelerationStrategy{Enable: true}, acceleration: true},
+		{name: "acceleration", image: "busybox:1.37", artifactsAcceleration: &v1alpha1.ArtifactsAccelerationStrategy{Enable: true}, acceleration: true},
 		{name: "capture", image: "busybox:1.37", options: &v1alpha1.SandboxTemplateBuildOptions{Steps: []v1alpha1.TemplateBuildStep{{}}}, capture: true},
 		{name: "invalid image", image: "INVALID IMAGE", code: managererrors.ErrorBadRequest},
 		{name: "start command", image: "busybox:1.37", options: &v1alpha1.SandboxTemplateBuildOptions{StartCommand: &v1alpha1.TemplateBuildCommand{Command: "start"}}, code: managererrors.ErrorBadRequest},
@@ -122,7 +122,7 @@ func TestSubmitTemplateBuild(t *testing.T) {
 			m, c := setupTestManager(t)
 			v := &v1alpha1.SandboxTemplate{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "st-reserved", Labels: map[string]string{v1alpha1.LabelTemplateName: "app"}}, Spec: v1alpha1.SandboxTemplateSpec{Template: &corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "business"}}}}, Runtimes: []v1alpha1.RuntimeConfig{{Name: "agent-runtime"}, {Name: "custom"}}}}
 			require.NoError(t, c.Create(t.Context(), v))
-			b, err := m.SubmitTemplateBuild(t.Context(), infra.SubmitTemplateBuildOptions{Namespace: v.Namespace, Name: "app", BuildID: v.Name, Image: tt.image, BuildOptions: tt.options, Checkpoint: tt.checkpoint, ArtifactsAcceleration: tt.imageAcceleration, PersistentContents: []string{"ignored"}, Runtimes: []string{"custom", "custom"}})
+			b, err := m.SubmitTemplateBuild(t.Context(), infra.SubmitTemplateBuildOptions{Namespace: v.Namespace, Name: "app", BuildID: v.Name, Image: tt.image, BuildOptions: tt.options, Checkpoint: tt.checkpoint, ArtifactsAcceleration: tt.artifactsAcceleration, PersistentContents: []string{"ignored"}, Runtimes: []string{"custom", "custom"}})
 			if tt.code != "" {
 				assert.Equal(t, tt.code, managererrors.GetErrCode(err))
 				return

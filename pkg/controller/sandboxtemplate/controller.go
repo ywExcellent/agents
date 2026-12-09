@@ -71,9 +71,14 @@ func init() {
 var concurrentReconciles = 10
 
 type Options struct {
-	Timeout          time.Duration
-	RuntimeTLSBundle *runtimeclient.TLSBundle
+	Timeout                      time.Duration
+	RuntimeTLSBundle             *runtimeclient.TLSBundle
+	ArtifactsAcceleration        func(context.Context, *api.SandboxTemplate) error
+	PrepareArtifactsAcceleration func(context.Context, *api.SandboxTemplate, *api.ArtifactsAccelerationBuilder) error
 }
+
+// SetupHook is nil in community builds; internal registrations supply optional capabilities.
+var SetupHook func(manager.Manager, *Options) error
 
 type Reconciler struct {
 	client.Client
@@ -93,6 +98,11 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch
 
 func Add(m manager.Manager, options Options) error {
+	if SetupHook != nil {
+		if err := SetupHook(m, &options); err != nil {
+			return err
+		}
+	}
 	if !discovery.DiscoverGVK(api.SandboxTemplateControllerKind) {
 		return nil
 	}
@@ -100,6 +110,9 @@ func Add(m manager.Manager, options Options) error {
 		options.Timeout = DefaultBuildTimeout
 	}
 	if err := validateBuildSandboxImage(buildSandboxImage); err != nil {
+		return err
+	}
+	if err := setupArtifactsAcceleration(m, &options); err != nil {
 		return err
 	}
 	r := &Reconciler{Client: m.GetClient(), Options: options, Recorder: m.GetEventRecorderFor("sandbox-template-version")}
@@ -203,6 +216,13 @@ func managedCheckpointEvents() predicate.Funcs {
 	}
 }
 
+func shouldRequestArtifactsAcceleration(v *api.SandboxTemplate) bool {
+	if !template.IsSubmitted(v) || v.Status.Phase == api.SandboxTemplatePhaseFailed {
+		return false
+	}
+	return v.Spec.ArtifactsAcceleration != nil && v.Spec.ArtifactsAcceleration.Enable
+}
+
 func (r *Reconciler) ReconcileVersion(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	v := &api.SandboxTemplate{}
 	if err := r.Get(ctx, req.NamespacedName, v); err != nil {
@@ -217,6 +237,15 @@ func (r *Reconciler) ReconcileVersion(ctx context.Context, req ctrl.Request) (ct
 	// step boundary, where the execution re-read refuses a deleting Version.
 	if v.DeletionTimestamp != nil {
 		return ctrl.Result{}, nil
+	}
+	// Artifacts acceleration is a best-effort side channel: a failed request
+	// never fails the reconcile, changes no definition, and does not gate
+	// Ready. Requests are retried on subsequent reconciles, if any.
+	if r.Options.ArtifactsAcceleration != nil && shouldRequestArtifactsAcceleration(v) {
+		if err := r.Options.ArtifactsAcceleration(ctx, v.DeepCopy()); err != nil {
+			logf.FromContext(ctx).Error(err, "request artifacts acceleration", "version", req.NamespacedName)
+			r.Recorder.Event(v, corev1.EventTypeWarning, "ArtifactsAccelerationFailed", "Artifacts acceleration could not be requested.")
+		}
 	}
 	// A terminal result at the observed generation is immutable; checking
 	// before the Draft branch keeps a superseded Failed Draft from being

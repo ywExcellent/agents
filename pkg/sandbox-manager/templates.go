@@ -124,7 +124,7 @@ func (m *SandboxManager) GetTemplateBuild(ctx context.Context, opts infra.GetTem
 func (m *SandboxManager) ResolveTemplateBuild(ctx context.Context, poolNamespace string, opts infra.ResolveTemplateBuildOptions) (*infra.TemplateBuild, error) {
 	var build *infra.TemplateBuild
 	var err error
-	if templateBuildIDPattern.MatchString(opts.Name) {
+	if opts.Tag == "" && templateBuildIDPattern.MatchString(opts.Name) {
 		build, err = m.infra.ResolveTemplateBuild(ctx, infra.ResolveTemplateBuildOptions{Namespace: opts.Namespace, BuildID: opts.Name})
 	}
 	if build == nil && err == nil {

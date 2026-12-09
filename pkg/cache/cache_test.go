@@ -37,6 +37,7 @@ import (
 	"github.com/openkruise/agents/pkg/cache"
 	"github.com/openkruise/agents/pkg/cache/controllers"
 	cacheutils "github.com/openkruise/agents/pkg/cache/utils"
+	"github.com/openkruise/agents/pkg/sandboxtemplate"
 	"github.com/openkruise/agents/pkg/utils"
 )
 
@@ -856,6 +857,41 @@ func TestCache_ListCheckpointsWithOptions_WithoutUserReturnsNamespaceScopedResul
 	})
 	require.NoError(t, err)
 	require.Len(t, list, 2)
+}
+
+func TestCache_TemplateTagsIndexExtract(t *testing.T) {
+	var extract func(ctrlclient.Object) []string
+	for _, index := range cache.GetIndexFuncs() {
+		if index.FieldName == cache.IndexTemplateTags {
+			extract = index.Extract
+			break
+		}
+	}
+	require.NotNil(t, extract)
+	require.Nil(t, extract(&agentsv1alpha1.Sandbox{}))
+	require.Nil(t, extract(&agentsv1alpha1.SandboxTemplate{}))
+	for _, tt := range []struct {
+		name       string
+		annotation string
+		expect     []string
+	}{
+		{name: "no tags"},
+		{name: "malformed tags", annotation: "not json"},
+		{name: "one tag", annotation: `{"v1":"2026-12-08T10:00:00Z"}`, expect: []string{"v1"}},
+		{name: "several tags", annotation: `{"v1":"2026-12-08T10:00:00Z","latest":"2026-12-08T11:00:00Z","prod":"2026-12-08T12:00:00Z"}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			version := &agentsv1alpha1.SandboxTemplate{ObjectMeta: metav1.ObjectMeta{
+				Annotations: map[string]string{sandboxtemplate.TemplateTagsAnnotation: tt.annotation},
+			}}
+			keys := extract(version)
+			if tt.name == "several tags" {
+				assert.ElementsMatch(t, []string{"v1", "latest", "prod"}, keys)
+				return
+			}
+			assert.Equal(t, tt.expect, keys)
+		})
+	}
 }
 
 func TestCache_ListSandboxesInPool(t *testing.T) {

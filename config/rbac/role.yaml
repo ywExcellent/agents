@@ -65,6 +65,22 @@ rules:
 - apiGroups:
   - agents.kruise.io
   resources:
+  - artifactsaccelerationbuilders
+  verbs:
+  - create
+  - get
+  - list
+  - watch
+- apiGroups:
+  - agents.kruise.io
+  resources:
+  - artifactsaccelerationbuilders/status
+  verbs:
+  - get
+  - patch
+- apiGroups:
+  - agents.kruise.io
+  resources:
   - checkpoints
   verbs:
   - create

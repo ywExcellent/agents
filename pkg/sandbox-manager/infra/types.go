@@ -17,6 +17,7 @@ limitations under the License.
 package infra
 
 import (
+	"cmp"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -128,6 +129,8 @@ type CreateTemplateBuildOptions struct {
 	CPUCount  int64
 	MemoryMB  int64
 	Runtimes  []string
+	// Tags are normalized free-form tags written at reservation; "default" is implicit.
+	Tags []string
 }
 
 // SupersedeTemplateBuildsOptions identifies the template name's older unsubmitted Builds to delete.
@@ -163,8 +166,62 @@ type ResolveTemplateBuildOptions struct {
 	Namespace string
 	// Name selects the latest-created Ready Build of a template name.
 	Name string
+	// Tag instead restricts the selection to that tag's holders, which must
+	// include a Ready Build.
+	Tag string
 	// BuildID instead pins that Build, which must be Ready.
 	BuildID string
+}
+
+// AssignTemplateBuildTagsOptions merges tags into one named Build's
+// annotation: tags the Build already holds keep their assignment time, new
+// tags get the current one.
+type AssignTemplateBuildTagsOptions struct {
+	Namespace string
+	Name      string
+	BuildID   string
+	Tags      []string
+}
+
+// RemoveTemplateBuildTagsOptions deletes the named tags from every
+// non-deleting Build of the template name.
+type RemoveTemplateBuildTagsOptions struct {
+	Namespace string
+	Name      string
+	Tags      []string
+}
+
+// TemplateTagEntry projects one held tag of one Build, ready or not, for the
+// tag listing route.
+type TemplateTagEntry struct {
+	Tag        string
+	BuildID    string
+	AssignedAt time.Time
+}
+
+// TemplateTagAssignment projects one ready tag assignment. The
+// AssignmentID is deterministic for its (Build UID, tag) pair.
+type TemplateTagAssignment struct {
+	AssignmentID    string
+	BuildID         string
+	AssignedAt      time.Time
+	BuildCreatedAt  time.Time
+	BuildFinishedAt *time.Time
+}
+
+// CompareTemplateTagAssignments orders assignments by newest time, then descending ID.
+func CompareTemplateTagAssignments(a, b TemplateTagAssignment) int {
+	if order := b.AssignedAt.Compare(a.AssignedAt); order != 0 {
+		return order
+	}
+	return cmp.Compare(b.AssignmentID, a.AssignmentID)
+}
+
+// TemplateTagGroup projects one ready tag with its ready assignments,
+// latest first.
+type TemplateTagGroup struct {
+	Tag         string
+	Assignments []TemplateTagAssignment
 }
 
 type CreateCheckpointOptions struct {

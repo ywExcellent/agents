@@ -23,6 +23,8 @@ import (
 
 // Interface provides access to all the informers in this group version.
 type Interface interface {
+	// ArtifactsAccelerationBuilders returns a ArtifactsAccelerationBuilderInformer.
+	ArtifactsAccelerationBuilders() TypedArtifactsAccelerationBuilderInformer
 	// Checkpoints returns a CheckpointInformer.
 	Checkpoints() TypedCheckpointInformer
 	// Commits returns a CommitInformer.
@@ -60,6 +62,11 @@ type version struct {
 // New returns a new Interface.
 func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakListOptions internalinterfaces.TweakListOptionsFunc) Interface {
 	return &version{factory: f, namespace: namespace, tweakListOptions: tweakListOptions}
+}
+
+// ArtifactsAccelerationBuilders returns a TypedArtifactsAccelerationBuilderInformer.
+func (v *version) ArtifactsAccelerationBuilders() TypedArtifactsAccelerationBuilderInformer {
+	return &artifactsAccelerationBuilderInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
 // Checkpoints returns a TypedCheckpointInformer.

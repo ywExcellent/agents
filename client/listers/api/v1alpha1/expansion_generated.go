@@ -17,6 +17,10 @@ limitations under the License.
 
 package v1alpha1
 
+// ArtifactsAccelerationBuilderListerExpansion allows custom methods to be added to
+// ArtifactsAccelerationBuilderLister.
+type ArtifactsAccelerationBuilderListerExpansion interface{}
+
 // CheckpointListerExpansion allows custom methods to be added to
 // CheckpointLister.
 type CheckpointListerExpansion interface{}

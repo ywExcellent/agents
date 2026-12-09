@@ -105,6 +105,30 @@ func (m *SandboxManager) GetCatalogHistory(ctx context.Context, poolNamespace, n
 	return entry, builds, nil
 }
 
+// EffectiveTemplateTags projects the actual delivery targets, not every
+// historical tag assignment. Default is implicit; no assignment time is invented.
+func EffectiveTemplateTags(builds []infra.TemplateBuild) map[string][]string {
+	holders := make(map[string]infra.TemplateBuild)
+	for _, build := range builds {
+		if !build.Deliverable || build.Deleting {
+			continue
+		}
+		for tag := range build.Tags {
+			if current, found := holders[tag]; !found || newerCatalogBuild(build, current) {
+				holders[tag] = build
+			}
+		}
+		if current, found := holders["default"]; !found || newerCatalogBuild(build, current) {
+			holders["default"] = build
+		}
+	}
+	tagsByBuild := make(map[string][]string)
+	for tag, build := range holders {
+		tagsByBuild[build.BuildID] = append(tagsByBuild[build.BuildID], tag)
+	}
+	return tagsByBuild
+}
+
 // catalogBuildSelection pins an exact Build before interpreting a Build-shaped group name.
 func catalogBuildSelection(builds []infra.TemplateBuild, id string, includeDeleting bool) []infra.TemplateBuild {
 	if id == "" {

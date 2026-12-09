@@ -83,6 +83,11 @@ type TemplateBuildV2 struct {
 	EnvdVersion string     `json:"envdVersion,omitempty"`
 }
 
+type TemplateBuildWithTags struct {
+	TemplateBuildV2
+	Tags []string `json:"tags"`
+}
+
 // Build represents a build of a template
 type Build struct {
 	BuildID     string    `json:"buildID"`
@@ -177,4 +182,73 @@ type TemplateBuildFileUpload struct {
 type TemplateAliasResponse struct {
 	TemplateID string `json:"templateID"`
 	Public     bool   `json:"public"`
+}
+
+// AssignTemplateTagsRequest is the assign request of POST /templates/tags;
+// Target is written "name:tag" or a plain template name.
+type AssignTemplateTagsRequest struct {
+	Target string   `json:"target"`
+	Tags   []string `json:"tags"`
+}
+
+// AssignedTemplateTags reports the tags the target Build holds after the
+// assignment and the Build that holds them.
+type AssignedTemplateTags struct {
+	Tags    []string `json:"tags"`
+	BuildID string   `json:"buildID"`
+}
+
+// DeleteTemplateTagsRequest is the remove request of DELETE /templates/tags.
+type DeleteTemplateTagsRequest struct {
+	Name string   `json:"name"`
+	Tags []string `json:"tags"`
+}
+
+// TemplateTag is one held tag of one Build in the tag listing.
+type TemplateTag struct {
+	Tag       string    `json:"tag"`
+	BuildID   string    `json:"buildID"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// TemplateTagAssignment is one ready assignment event of a tag. The wire
+// field casing matches the E2B schema (buildId here, buildID elsewhere).
+type TemplateTagAssignment struct {
+	AssignmentID    string     `json:"assignmentId"`
+	BuildID         string     `json:"buildId"`
+	AssignedAt      time.Time  `json:"assignedAt"`
+	BuildCreatedAt  time.Time  `json:"buildCreatedAt"`
+	BuildFinishedAt *time.Time `json:"buildFinishedAt"`
+}
+
+// TemplateTagGroup collects one ready tag's most recent ready assignments.
+type TemplateTagGroup struct {
+	Tag         string                  `json:"tag"`
+	Assignments []TemplateTagAssignment `json:"assignments"`
+	HasMore     bool                    `json:"hasMore"`
+}
+
+// TemplateTagGroupsResponse is the paginated tag-group listing.
+type TemplateTagGroupsResponse struct {
+	Tags       []TemplateTagGroup `json:"tags"`
+	NextCursor *string            `json:"nextCursor"`
+}
+
+// TemplateTagAssignmentsResponse is the paginated assignment listing of one
+// tag.
+type TemplateTagAssignmentsResponse struct {
+	Data       []TemplateTagAssignment `json:"data"`
+	NextCursor *string                 `json:"nextCursor"`
+}
+
+// TemplateTagsCountResponse reports the number of distinct ready tags.
+type TemplateTagsCountResponse struct {
+	Total int `json:"total"`
+}
+
+// TemplateTagExistsResponse answers whether a tag has at least one ready
+// assignment.
+type TemplateTagExistsResponse struct {
+	Exists        bool   `json:"exists"`
+	NormalizedTag string `json:"normalizedTag"`
 }

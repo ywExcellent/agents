@@ -144,8 +144,11 @@ type TemplateBuild struct {
 	CheckpointID string
 	// Deleting reports that Kubernetes deletion has been requested.
 	Deleting bool
-	// CreatedAt orders Build projections for catalogs.
+	// CreatedAt orders Build projections for catalogs and tag resolution.
 	CreatedAt time.Time
+	// Tags maps each held free-form tag to its assignment time. The catalog
+	// and tag listings project it; the claim engine ignores it.
+	Tags map[string]time.Time
 	// FinishedAt is the terminal BuildReady condition transition time;
 	// nil while the Build is unfinished or no transition is recorded.
 	FinishedAt *time.Time

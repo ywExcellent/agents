@@ -27,6 +27,10 @@ type FakeApiV1alpha1 struct {
 	*testing.Fake
 }
 
+func (c *FakeApiV1alpha1) ArtifactsAccelerationBuilders() v1alpha1.ArtifactsAccelerationBuilderInterface {
+	return newFakeArtifactsAccelerationBuilders(c)
+}
+
 func (c *FakeApiV1alpha1) Checkpoints(namespace string) v1alpha1.CheckpointInterface {
 	return newFakeCheckpoints(c, namespace)
 }

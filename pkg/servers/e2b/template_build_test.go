@@ -57,7 +57,21 @@ func TestTemplateBuildValidation(t *testing.T) {
 			runtime               string
 			acceleration, invalid bool
 		}{
-			{name: "empty"}, {name: "ordinary ignored", headers: http.Header{"Content-Type": []string{"application/json"}}}, {name: "runtime", headers: http.Header{"X-E2b-Kruise-Runtime": []string{"custom.example"}}, runtime: "custom.example"}, {name: "acceleration true", headers: http.Header{"X-E2b-Kruise-Image-Acceleration": []string{"true"}}, acceleration: true}, {name: "acceleration false", headers: http.Header{"X-E2b-Kruise-Image-Acceleration": []string{"false"}}}, {name: "runtime invalid", headers: http.Header{"X-E2b-Kruise-Runtime": []string{"INVALID"}}, invalid: true}, {name: "boolean invalid", headers: http.Header{"X-E2b-Kruise-Image-Acceleration": []string{"1"}}, invalid: true}, {name: "unsupported", headers: http.Header{"X-E2b-Kruise-Unknown": []string{"1"}}, invalid: true}, {name: "duplicate", headers: http.Header{"X-E2b-Kruise-Runtime": []string{"custom", "custom"}}, invalid: true},
+			{name: "empty"},
+			{name: "ordinary ignored", headers: http.Header{"Content-Type": {"application/json"}}},
+			{name: "runtime", headers: http.Header{"X-E2b-Kruise-Runtime": {"custom.example"}}, runtime: "custom.example"},
+			{name: "acceleration true", headers: http.Header{"X-E2b-Kruise-Artifacts-Acceleration": {"true"}}, acceleration: true},
+			{name: "acceleration false", headers: http.Header{"X-E2b-Kruise-Artifacts-Acceleration": {"false"}}},
+			{name: "legacy acceleration", headers: http.Header{"X-E2b-Kruise-Image-Acceleration": {"true"}}, acceleration: true},
+			{name: "duplicate acceleration aliases", headers: http.Header{
+				"X-E2b-Kruise-Artifacts-Acceleration": {"true"},
+				"X-E2b-Kruise-Image-Acceleration":     {"false"},
+			}, invalid: true},
+			{name: "duplicate acceleration", headers: http.Header{"X-E2b-Kruise-Artifacts-Acceleration": {"true", "false"}}, invalid: true},
+			{name: "runtime invalid", headers: http.Header{"X-E2b-Kruise-Runtime": {"INVALID"}}, invalid: true},
+			{name: "boolean invalid", headers: http.Header{"X-E2b-Kruise-Artifacts-Acceleration": {"1"}}, invalid: true},
+			{name: "unsupported", headers: http.Header{"X-E2b-Kruise-Unknown": {"1"}}, invalid: true},
+			{name: "duplicate runtime", headers: http.Header{"X-E2b-Kruise-Runtime": {"custom", "custom"}}, invalid: true},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
@@ -80,7 +94,7 @@ func TestTemplateBuildValidation(t *testing.T) {
 		}
 	})
 	t.Run("names", func(t *testing.T) {
-		for _, tt := range []struct{ value, want string }{{"app", "app"}, {"app:default", "app"}, {"tags", ""}, {"aliases", ""}, {"INVALID", ""}, {"app:latest", ""}, {"app:", ""}, {"", ""}, {strings.Repeat("a", 64), ""}} {
+		for _, tt := range []struct{ value, want string }{{"app", "app"}, {"app:default", "app"}, {"app:latest", "app"}, {"tags", ""}, {"aliases", ""}, {"INVALID", ""}, {"app:", ""}, {"", ""}, {strings.Repeat("a", 64), ""}} {
 			t.Run(tt.value, func(t *testing.T) {
 				got, err := templateName(tt.value)
 				if tt.want == "" {
@@ -158,7 +172,7 @@ func TestTemplateBuildHandlerRejections(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		body map[string]any
-	}{{"alias", map[string]any{"name": "app", "alias": "alias"}}, {"teamID", map[string]any{"name": "app", "teamID": "team"}}, {"disk", map[string]any{"name": "app", "minFreeDiskMb": 1}}, {"tag", map[string]any{"name": "app", "tags": []string{"latest"}}}, {"tags", map[string]any{"name": "app", "tags": []string{"default", "default"}}}, {"zero cpu", map[string]any{"name": "app", "cpuCount": 0}}, {"negative memory", map[string]any{"name": "app", "memoryMB": -1}}, {"memory overflow", map[string]any{"name": "app", "memoryMB": int64(1 << 43)}}, {"invalid name", map[string]any{"name": "tags"}}, {"reserved aliases name", map[string]any{"name": "aliases"}}, {"unknown", map[string]any{"name": "app", "unknown": true}}} {
+	}{{"alias", map[string]any{"name": "app", "alias": "alias"}}, {"teamID", map[string]any{"name": "app", "teamID": "team"}}, {"disk", map[string]any{"name": "app", "minFreeDiskMb": 1}}, {"empty name tag", map[string]any{"name": "app:"}}, {"empty tag", map[string]any{"name": "app", "tags": []string{"latest", ""}}}, {"zero cpu", map[string]any{"name": "app", "cpuCount": 0}}, {"negative memory", map[string]any{"name": "app", "memoryMB": -1}}, {"memory overflow", map[string]any{"name": "app", "memoryMB": int64(1 << 43)}}, {"invalid name", map[string]any{"name": "tags"}}, {"reserved aliases name", map[string]any{"name": "aliases"}}, {"unknown", map[string]any{"name": "app", "unknown": true}}} {
 		t.Run("reserve "+tt.name, func(t *testing.T) {
 			_, e := sc.ReserveTemplate(NewRequest(t, nil, tt.body, nil, adminTestUser()))
 			require.NotNil(t, e)
@@ -351,7 +365,7 @@ func TestTemplateBuildCustomResourcesAndRecipe(t *testing.T) {
 	assert.Equal(t, int64(2048*1024*1024), v.Spec.Template.Spec.Containers[0].Resources.Limits.Memory().Value())
 	assert.Equal(t, []v1alpha1.RuntimeConfig{{Name: "agent-runtime"}, {Name: "custom-runtime"}}, v.Spec.Runtimes)
 	r = NewRequest(t, nil, map[string]any{"fromImage": "busybox:1.37", "steps": []map[string]any{{"type": "RUN", "args": []string{"touch /built"}}}}, map[string]string{"templateID": "custom", "buildID": id}, adminTestUser())
-	r.Header.Set("X-E2b-Kruise-Image-Acceleration", "true")
+	r.Header.Set("X-E2b-Kruise-Artifacts-Acceleration", "true")
 	r.Header.Set("X-E2b-Kruise-Runtime", "custom-runtime")
 	submitted, e := sc.SubmitTemplate(r)
 	require.Nil(t, e)

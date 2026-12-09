@@ -52,6 +52,8 @@ func (f *genericInformer) Lister() cache.GenericLister {
 func (f *sharedInformerFactory) ForResource(resource schema.GroupVersionResource) (GenericInformer, error) {
 	switch resource {
 	// Group=api, Version=v1alpha1
+	case v1alpha1.SchemeGroupVersion.WithResource("artifactsaccelerationbuilders"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Api().V1alpha1().ArtifactsAccelerationBuilders().Informer()}, nil
 	case v1alpha1.SchemeGroupVersion.WithResource("checkpoints"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Api().V1alpha1().Checkpoints().Informer()}, nil
 	case v1alpha1.SchemeGroupVersion.WithResource("commits"):
