@@ -103,6 +103,19 @@ func (sc *Controller) CreateSandbox(r *http.Request) (web.ApiResponse[*models.Sa
 	}
 	namespace := sc.getNamespaceOfUser(user)
 	log.Info("create sandbox request received", "request", request)
+	build, err := sc.manager.ResolveTemplateBuild(ctx, namespace, infra.ResolveTemplateBuildOptions{
+		Namespace: sc.templateNamespace(user), Name: strings.TrimSuffix(request.TemplateID, ":default"),
+	})
+	if err != nil {
+		return web.ApiResponse[*models.Sandbox]{}, mapInfraErrorToApiError(err)
+	}
+	if build != nil {
+		log.Info("resolved template build for sandbox creation", "namespace", build.Namespace, "template", build.Name, "buildID", build.BuildID, "captured", build.CheckpointID != "")
+		if build.CheckpointID == "" {
+			return sc.createSandboxWithClaim(ctx, request, user, domain, build)
+		}
+		return sc.createSandboxWithClone(ctx, request, user, domain, build)
+	}
 	hasTemplate, err := sc.manager.HasTemplate(ctx, infra.HasTemplateOptions{
 		Namespace: namespace,
 		Name:      request.TemplateID,
@@ -116,7 +129,7 @@ func (sc *Controller) CreateSandbox(r *http.Request) (web.ApiResponse[*models.Sa
 	}
 	if hasTemplate {
 		log.Info("infra has template, will create sandbox with claim", "templateID", request.TemplateID)
-		return sc.createSandboxWithClaim(ctx, request, user, domain)
+		return sc.createSandboxWithClaim(ctx, request, user, domain, nil)
 	}
 	hasCheckpoint, err := sc.manager.HasCheckpoint(ctx, infra.HasCheckpointOptions{
 		Namespace:    namespace,
@@ -131,7 +144,7 @@ func (sc *Controller) CreateSandbox(r *http.Request) (web.ApiResponse[*models.Sa
 	}
 	if hasCheckpoint {
 		log.Info("infra has checkpoint, will create sandbox with clone", "templateID", request.TemplateID)
-		return sc.createSandboxWithClone(ctx, request, user, domain)
+		return sc.createSandboxWithClone(ctx, request, user, domain, nil)
 	}
 	return web.ApiResponse[*models.Sandbox]{}, &web.ApiError{
 		Code:    http.StatusBadRequest,
@@ -139,7 +152,7 @@ func (sc *Controller) CreateSandbox(r *http.Request) (web.ApiResponse[*models.Sa
 	}
 }
 
-func (sc *Controller) createSandboxWithClaim(ctx context.Context, request models.NewSandboxRequest, user *models.CreatedTeamAPIKey, domain string) (web.ApiResponse[*models.Sandbox], *web.ApiError) {
+func (sc *Controller) createSandboxWithClaim(ctx context.Context, request models.NewSandboxRequest, user *models.CreatedTeamAPIKey, domain string, build *infra.TemplateBuild) (web.ApiResponse[*models.Sandbox], *web.ApiError) {
 	if request.Extensions.Name != "" || request.Extensions.GenerateName != "" {
 		return web.ApiResponse[*models.Sandbox]{}, &web.ApiError{
 			Code:    http.StatusBadRequest,
@@ -156,6 +169,7 @@ func (sc *Controller) createSandboxWithClaim(ctx context.Context, request models
 	infraOpts := infra.ClaimSandboxOptions{
 		Namespace:         sc.getNamespaceOfUser(user),
 		Template:          request.TemplateID,
+		TemplateBuild:     build,
 		User:              user.ID.String(),
 		ClaimTimeout:      resolveServerTimeout(request.Extensions.TimeoutSeconds),
 		MemoryPersistence: request.AutoPauseMemory,
@@ -168,6 +182,9 @@ func (sc *Controller) createSandboxWithClaim(ctx context.Context, request models
 		},
 		ReserveFailedSandboxFor: request.Extensions.ReserveFailedSandboxFor,
 		CreateOnNoStock:         request.Extensions.CreateOnNoStock,
+	}
+	if build != nil {
+		infraOpts.Namespace = build.Namespace
 	}
 
 	if !request.Extensions.SkipInitRuntime {
@@ -237,7 +254,7 @@ func (sc *Controller) createSandboxWithClaim(ctx context.Context, request models
 	}, nil
 }
 
-func (sc *Controller) createSandboxWithClone(ctx context.Context, request models.NewSandboxRequest, user *models.CreatedTeamAPIKey, domain string) (web.ApiResponse[*models.Sandbox], *web.ApiError) {
+func (sc *Controller) createSandboxWithClone(ctx context.Context, request models.NewSandboxRequest, user *models.CreatedTeamAPIKey, domain string, build *infra.TemplateBuild) (web.ApiResponse[*models.Sandbox], *web.ApiError) {
 	log := klog.FromContext(ctx)
 	start := time.Now()
 
@@ -256,6 +273,7 @@ func (sc *Controller) createSandboxWithClone(ctx context.Context, request models
 		Namespace:         sc.getNamespaceOfUser(user),
 		User:              user.ID.String(),
 		CheckPointID:      request.TemplateID,
+		TemplateBuild:     build,
 		CloneTimeout:      resolveServerTimeout(request.Extensions.TimeoutSeconds),
 		MemoryPersistence: request.AutoPauseMemory,
 		Modifier: func(sbx claim.Handle) error {
@@ -306,6 +324,13 @@ func (sc *Controller) createSandboxWithClone(ctx context.Context, request models
 		}
 	}
 
+	if build != nil {
+		infraOpts.Namespace = build.Namespace
+		infraOpts.CheckPointID = build.CheckpointID
+		if !request.Extensions.SkipInitRuntime {
+			infraOpts.InitRuntime = &config.InitRuntimeOptions{EnvVars: request.EnvVars, AccessToken: config.NewDefaultAccessToken()}
+		}
+	}
 	opts := sandboxmanager.CloneSandboxOptions{
 		Infra: infraOpts,
 		Quota: user.QuotaSpec.DeepCopy(),
