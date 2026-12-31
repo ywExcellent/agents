@@ -27,12 +27,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
+	"github.com/openkruise/agents/pkg/sandboxtemplate"
 	commitutil "github.com/openkruise/agents/pkg/utils/commit"
 )
 
 const (
 	IndexNameForOwnerRefUID           = "ownerRefUID"
 	IndexNameForCheckpointSandboxName = "checkpointSandboxName"
+	FollowTemplatePrefix              = "follow/"
 	IndexNameForSandboxSetTemplateRef = "sandboxSetTemplateRef"
 	IndexNameForTemplateName          = "templateName"
 )
@@ -65,11 +67,17 @@ var CheckpointSandboxNameIndexFunc = func(obj client.Object) []string {
 	return nil
 }
 
-// SandboxSetTemplateRefIndexFunc indexes sandboxsets by spec.templateRef.name.
-// It is registered by the sandboxset controller only when SandboxSet is enabled.
+// SandboxSetTemplateRefIndexFunc also indexes pools before their first Build is Ready.
+// The SandboxSet controller and sandbox-manager register it on their own caches.
 var SandboxSetTemplateRefIndexFunc = func(obj client.Object) []string {
 	sbs, ok := obj.(*agentsv1alpha1.SandboxSet)
-	if !ok || sbs.Spec.TemplateRef == nil || sbs.Spec.TemplateRef.Name == "" {
+	if !ok {
+		return nil
+	}
+	if name := sandboxtemplate.FollowName(sbs); name != "" {
+		return []string{FollowTemplatePrefix + name}
+	}
+	if sbs.Spec.TemplateRef == nil || sbs.Spec.TemplateRef.Name == "" {
 		return nil
 	}
 	return []string{sbs.Spec.TemplateRef.Name}

@@ -17,6 +17,7 @@ limitations under the License.
 package sandboxset
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -76,8 +77,7 @@ func buildUpdateGroups(groups GroupedSandboxes, updateRevision, legacyRevision s
 		if isSandboxClaimed(sbx) {
 			continue
 		}
-		revision := sbx.Labels[agentsv1alpha1.LabelTemplateHash]
-		if isRevisionUpdated(revision, updateRevision, legacyRevision) {
+		if groups.matchesRevision(sbx, updateRevision, legacyRevision) {
 			updateGroups.UpdatedCreating = append(updateGroups.UpdatedCreating, sbx)
 		} else {
 			updateGroups.OldCreating = append(updateGroups.OldCreating, sbx)
@@ -89,8 +89,7 @@ func buildUpdateGroups(groups GroupedSandboxes, updateRevision, legacyRevision s
 		if isSandboxClaimed(sbx) {
 			continue
 		}
-		revision := sbx.Labels[agentsv1alpha1.LabelTemplateHash]
-		if isRevisionUpdated(revision, updateRevision, legacyRevision) {
+		if groups.matchesRevision(sbx, updateRevision, legacyRevision) {
 			updateGroups.UpdatedAvailable = append(updateGroups.UpdatedAvailable, sbx)
 		} else {
 			updateGroups.OldAvailable = append(updateGroups.OldAvailable, sbx)
@@ -98,6 +97,17 @@ func buildUpdateGroups(groups GroupedSandboxes, updateRevision, legacyRevision s
 	}
 
 	return updateGroups
+}
+
+func (groups *GroupedSandboxes) matchesRevision(sbx *agentsv1alpha1.Sandbox, revision, legacy string) bool {
+	if !isRevisionUpdated(sbx.Labels[agentsv1alpha1.LabelTemplateHash], revision, legacy) {
+		return false
+	}
+	if groups.followName == "" {
+		return true
+	}
+	return sbx.Annotations[agentsv1alpha1.AnnotationTemplateName] == groups.followName &&
+		cmp.Or(sbx.Spec.StartupMode, agentsv1alpha1.StartupModeImmediate) == groups.startupMode
 }
 
 // isRevisionUpdated returns true if the sandbox's revision label matches

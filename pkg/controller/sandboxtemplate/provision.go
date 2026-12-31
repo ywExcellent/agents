@@ -21,6 +21,7 @@ import (
 	"flag"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/distribution/reference"
 	corev1 "k8s.io/api/core/v1"
@@ -117,6 +118,7 @@ func buildSandboxFor(version *api.SandboxTemplate) *api.Sandbox {
 			EmbeddedSandboxTemplate: api.EmbeddedSandboxTemplate{Template: &corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 				AutomountServiceAccountToken: ptr.To(false),
 				RestartPolicy:                corev1.RestartPolicyNever,
+				ImagePullSecrets:             slices.Clone(version.Spec.Template.Spec.ImagePullSecrets),
 				Containers:                   []corev1.Container{container},
 				Volumes:                      []corev1.Volume{{Name: "blobs", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}},
 			}}},

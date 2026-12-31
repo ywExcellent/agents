@@ -35,6 +35,9 @@ const (
 	ErrorUnavailable         = ErrorCode("Unavailable")
 )
 
+// ErrTemplatePoolProvisioning marks a pool failure after the Build was accepted.
+var ErrTemplatePoolProvisioning = errors.New("warm pool provisioning failed")
+
 // ErrTemplateCacheUnavailable identifies a missing template cache without exposing backend errors.
 var ErrTemplateCacheUnavailable = NewError(ErrorUnavailable, "template cache unavailable")
 

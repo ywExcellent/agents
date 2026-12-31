@@ -46,6 +46,7 @@ import (
 	"github.com/openkruise/agents/pkg/cache/cachetest"
 	"github.com/openkruise/agents/pkg/sandboxresource"
 	"github.com/openkruise/agents/pkg/sandboxstate"
+	"github.com/openkruise/agents/pkg/sandboxtemplate"
 	"github.com/openkruise/agents/pkg/utils/expectations"
 	"github.com/openkruise/agents/pkg/utils/runtime"
 	runtimeconfig "github.com/openkruise/agents/pkg/utils/runtime/config"
@@ -1267,6 +1268,22 @@ func TestPickAnAvailableSandbox_CandidateCompatibilityUsesCandidateSpec(t *testi
 			return err == nil && len(objs) == count
 		}, 200*time.Millisecond, 5*time.Millisecond)
 	}
+
+	t.Run("suspended pool rejects both draining stock and direct cold starts", func(t *testing.T) {
+		backend, c := newClaimTestInfra(t)
+		ctx := t.Context()
+		set := &v1alpha1.SandboxSet{ObjectMeta: metav1.ObjectMeta{
+			Name: template, Namespace: "default", Annotations: map[string]string{sandboxtemplate.FollowTemplateAnnotation: "app:prod"},
+		}}
+		require.NoError(t, c.Create(ctx, set))
+		CreateSandboxWithStatus(t, c, newCandidate("draining", oldRevision, "512Mi"))
+		waitPool(t, backend, 1)
+		opts := Options{Namespace: set.Namespace, Template: template}
+		_, _, err := listClaimCandidates(ctx, opts, backend.Cache)
+		require.ErrorContains(t, err, "waiting for a static Build")
+		_, err = materializeColdStart(ctx, opts, backend.Cache)
+		require.ErrorContains(t, err, "waiting for a static Build")
+	})
 
 	t.Run("old revision candidate below new template memory stays claimable", func(t *testing.T) {
 		testInfra, c := setup(t)

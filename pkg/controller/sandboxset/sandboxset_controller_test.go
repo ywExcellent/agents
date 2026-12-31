@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -42,6 +43,7 @@ import (
 	"github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/lifecycle/pool"
 	"github.com/openkruise/agents/pkg/sandboxstate"
+	"github.com/openkruise/agents/pkg/sandboxtemplate"
 	"github.com/openkruise/agents/pkg/utils"
 	"github.com/openkruise/agents/pkg/utils/expectations"
 	"github.com/openkruise/agents/pkg/utils/fieldindex"
@@ -115,6 +117,8 @@ func NewClient() client.Client {
 	return fake.NewClientBuilder().WithScheme(testScheme).
 		WithStatusSubresource(&v1alpha1.SandboxSet{}, &v1alpha1.Sandbox{}).
 		WithLists(&v1alpha1.SandboxSetList{}, &v1alpha1.SandboxList{}).
+		WithIndex(&v1alpha1.SandboxTemplate{}, fieldindex.IndexNameForTemplateName, fieldindex.TemplateNameIndexFunc).
+		WithIndex(&v1alpha1.SandboxSet{}, fieldindex.IndexNameForSandboxSetTemplateRef, fieldindex.SandboxSetTemplateRefIndexFunc).
 		WithIndex(&v1alpha1.Sandbox{}, fieldindex.IndexNameForOwnerRefUID, fieldindex.OwnerIndexFunc).
 		Build()
 }
@@ -1846,6 +1850,78 @@ func TestReconciler_createSandbox(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFollowTemplateLifecycle(t *testing.T) {
+	ctx, c := t.Context(), NewClient()
+	r := &Reconciler{Client: c, Scheme: testScheme, Recorder: record.NewFakeRecorder(10)}
+	set := getSandboxSet(1)
+	set.Name = "follow-prod"
+	set.Annotations = map[string]string{sandboxtemplate.FollowTemplateAnnotation: " App : PROd "}
+	set.Spec.Template = nil
+	require.NoError(t, c.Create(ctx, set))
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(set)}
+	t.Cleanup(func() {
+		scaleUpExpectation.DeleteExpectations(req.String())
+		scaleDownExpectation.DeleteExpectations(req.String())
+	})
+	reconcile := func() {
+		t.Helper()
+		_, err := r.Reconcile(ctx, req)
+		require.NoError(t, err)
+		require.NoError(t, c.Get(ctx, req.NamespacedName, set))
+	}
+	reconcile()
+	assert.Nil(t, set.Spec.TemplateRef)
+	assert.EqualValues(t, 1, set.Spec.Replicas)
+	v := &v1alpha1.SandboxTemplate{
+		ObjectMeta: metav1.ObjectMeta{Name: "st-a", Namespace: set.Namespace, CreationTimestamp: metav1.NewTime(time.Unix(10, 0)),
+			Labels:      map[string]string{v1alpha1.LabelTemplateName: "app", v1alpha1.LabelSandboxID: "worker", "scope": "manager"},
+			Annotations: map[string]string{sandboxtemplate.TemplateTagsAnnotation: `{"prod":"2026-12-01T10:00:00Z"}`}},
+		Spec:   v1alpha1.SandboxTemplateSpec{Template: getSandboxSet(1).Spec.Template, Runtimes: []v1alpha1.RuntimeConfig{{Name: "agent-runtime"}}},
+		Status: v1alpha1.SandboxTemplateStatus{Phase: v1alpha1.SandboxTemplatePhaseReady},
+	}
+	require.NoError(t, c.Create(ctx, v))
+	assert.Equal(t, []ctrl.Request{req}, r.sandboxTemplateToSandboxSets(ctx, v))
+	reconcile() // Bind before creating the first idle Sandbox.
+	require.Equal(t, &v1alpha1.SandboxTemplateRef{Name: v.Name}, set.Spec.TemplateRef)
+	assert.Equal(t, v.Spec.Runtimes, set.Spec.Runtimes)
+	reconcile()
+	groups, err := r.groupAllSandboxes(ctx, set)
+	require.NoError(t, err)
+	require.Len(t, groups.Creating, 1)
+	sbx := groups.Creating[0].DeepCopy()
+	assert.Equal(t, "manager", sbx.Labels["scope"])
+	assert.NotContains(t, sbx.Labels, v1alpha1.LabelSandboxID)
+	assert.True(t, groups.matchesRevision(sbx, set.Status.UpdateRevision, ""))
+	sbx.Annotations[v1alpha1.AnnotationTemplateName] = "other"
+	assert.False(t, groups.matchesRevision(sbx, set.Status.UpdateRevision, ""))
+	sbx.Annotations[v1alpha1.AnnotationTemplateName] = "app"
+	sbx.Spec.StartupMode = v1alpha1.StartupModeDeferred
+	assert.False(t, groups.matchesRevision(sbx, set.Status.UpdateRevision, ""))
+
+	// An eligible Checkpoint supersedes the image even though it cannot fill a pool.
+	captured := v.DeepCopy()
+	captured.Name, captured.ResourceVersion = "st-b", ""
+	captured.Annotations[sandboxtemplate.TemplateTagsAnnotation] = `{"prod":"2026-12-02T10:00:00Z"}`
+	captured.Status.Artifacts = []v1alpha1.SandboxTemplateArtifact{{Type: v1alpha1.SandboxTemplateArtifactCheckpoint, Value: "snapshot"}}
+	require.NoError(t, c.Create(ctx, captured))
+	reconcile()
+	require.Nil(t, set.Spec.TemplateRef)
+	reconcile()
+	assert.Empty(t, set.Status.CurrentRevision)
+	assert.Empty(t, set.Status.UpdateRevision)
+	assert.EqualValues(t, 1, set.Spec.Replicas)
+	var idle v1alpha1.SandboxList
+	require.NoError(t, c.List(ctx, &idle))
+	assert.Empty(t, idle.Items)
+	v.Annotations[sandboxtemplate.TemplateTagsAnnotation] = `{"prod":"2026-12-03T10:00:00Z"}`
+	require.NoError(t, c.Update(ctx, v))
+	reconcile()
+	require.Equal(t, &v1alpha1.SandboxTemplateRef{Name: v.Name}, set.Spec.TemplateRef)
+	reconcile()
+	require.NoError(t, c.List(ctx, &idle))
+	assert.Len(t, idle.Items, 1)
 }
 
 func TestSandboxTemplateToSandboxSets(t *testing.T) {

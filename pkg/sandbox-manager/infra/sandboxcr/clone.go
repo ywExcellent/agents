@@ -523,10 +523,8 @@ func templateMetadata(tmpl *v1alpha1.SandboxTemplate, build *buildRef) metav1.Ob
 		meta.Labels = map[string]string{v1alpha1.LabelSandboxTemplate: tmpl.Name}
 		return meta
 	}
-	meta.Labels = maps.Clone(tmpl.Labels)
+	meta.Labels = sandboxtemplate.ScopeLabels(tmpl.Labels)
 	meta.Labels[v1alpha1.LabelSandboxTemplate] = build.Name
-	delete(meta.Labels, v1alpha1.LabelTemplateName)
-	delete(meta.Labels, sandboxid.LabelKey)
 	// Leave room for the namespace and port in native Sandbox hostnames.
 	meta.GenerateName = fmt.Sprintf("sbx-%.20s-", strings.ReplaceAll(build.BuildID, "-", ""))
 	return meta

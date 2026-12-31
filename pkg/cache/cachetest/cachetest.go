@@ -103,7 +103,7 @@ func newTestCache(t *testing.T, notifySandboxStatus bool, initObjs ...ctrlclient
 	}
 
 	builder := fake.NewClientBuilder().WithScheme(scheme)
-	for _, idx := range append(cache.GetIndexFuncs(), cache.SandboxManagerTemplateIndex()) {
+	for _, idx := range append(cache.GetIndexFuncs(), cache.SandboxManagerTemplateIndexes()...) {
 		builder = builder.WithIndex(idx.Obj, idx.FieldName, idx.Extract)
 	}
 

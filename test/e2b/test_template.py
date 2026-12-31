@@ -214,6 +214,56 @@ def test_template_static_warm_pool(template_image, template, sandbox_context, te
     assert sandbox.commands.run("echo delivered").stdout.strip() == "delivered"
 
 
+@pytest.mark.timeout(300)
+def test_template_managed_warm_pool(template_image, template, sandbox_context):
+    """Claim warm stock before and after promotion without disrupting the first Sandbox."""
+    name, opts, _ = template
+    ref = f"{name}:prod"
+    # Use headers across the SDK matrix, including versions before api_headers.
+    pool_opts = dict(opts, headers={**opts["headers"], "x-e2b-kruise-warmpool-size": "1",
+                                   "x-e2b-kruise-warmpool-tag": "prod"})
+    first = Template.build(Template().from_image(template_image), name, tags=["prod", "v1"],
+                           **BUILD_RESOURCES, **pool_opts)
+    namespace = _only_version(name)["metadata"]["namespace"]
+    pools = json.loads(_kubectl("get", "sandboxsets", "-n", namespace, "-o", "json",
+                                "-l", "agents.kruise.io/managed-by=template-build"))["items"]
+    (meta,) = [p["metadata"] for p in pools if p["metadata"]["annotations"]["agents.kruise.io/follow-template"] == ref]
+    pool = meta["name"]
+
+    def wait_for_stock(build):
+        source = f"st-{build.build_id}"
+
+        def ready_member():
+            members = json.loads(_kubectl("get", "sandbox", "-n", namespace, "-o", "json", "-l",
+                                          f"agents.kruise.io/sandbox-pool={pool},agents.kruise.io/sandbox-claimed=false,"
+                                          f"agents.kruise.io/sandbox-template={source}"))["items"]
+            return next((s for s in members if any(c["type"] == "Ready" and c["status"] == "True"
+                                                   for c in s.get("status", {}).get("conditions", []))), None)
+
+        return eventually(ready_member, bool, f"ready stock for {source}", timeout=90)
+
+    def claim_warm(warm):
+        _check_owner(warm["metadata"], meta)
+        sandbox = sandbox_context.add(Sandbox.create(template=ref, timeout=300, **opts))
+        claimed = get_sandbox_cr(sandbox)
+        assert claimed["metadata"]["uid"] == warm["metadata"]["uid"]
+        assert claimed["status"]["podInfo"]["podUID"] == warm["status"]["podInfo"]["podUID"]
+        return sandbox
+
+    warm = wait_for_stock(first)
+    # Change the workload revision while keeping the image and CPU budget unchanged.
+    second = Template.build(Template().from_image(template_image), name, tags=["v2"],
+                            cpu_count=BUILD_RESOURCES["cpu_count"], memory_mb=896, **opts)
+    sandbox = claim_warm(warm)
+
+    wait_for_stock(first)  # Ensure the rollout replaces an idle member of the old revision.
+    Template.assign_tags(f"{name}:v2", ["prod"], **opts)
+    claim_warm(wait_for_stock(second))
+    Template.remove_tags(name, ["prod"], **opts)
+    _kubectl("wait", "--for=delete", "sandboxset", pool, "-n", namespace, "--timeout=60s")
+    assert sandbox.commands.run("echo still-running").stdout.strip() == "still-running"
+
+
 def _check_build_history(api, name, first, second, opts):
     if hasattr(Template, "list"):
         pages = Template.list(**opts)

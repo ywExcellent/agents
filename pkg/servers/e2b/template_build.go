@@ -59,7 +59,7 @@ const (
 
 func (sc *Controller) ReserveTemplate(r *http.Request) (web.ApiResponse[models.TemplateRequestResponseV3], *web.ApiError) {
 	var response web.ApiResponse[models.TemplateRequestResponseV3]
-	namespace, runtimes, _, apiErr := sc.templateBuildRequest(r)
+	namespace, extensions, apiErr := sc.templateBuildRequest(r)
 	if apiErr != nil {
 		return response, apiErr
 	}
@@ -90,7 +90,7 @@ func (sc *Controller) ReserveTemplate(r *http.Request) (web.ApiResponse[models.T
 	}
 	buildID, err := sc.manager.CreateTemplateBuild(r.Context(), infra.CreateTemplateBuildOptions{
 		Namespace: namespace, Name: name, CPUCount: int64(cpu), MemoryMB: int64(memory), Tags: tags,
-		OpenKruise: infra.OpenKruiseTemplateBuildOptions{Runtimes: runtimes},
+		OpenKruise: infra.OpenKruiseTemplateBuildOptions{Runtimes: extensions.Runtimes, ImagePullSecrets: extensions.ImagePullSecrets},
 	})
 	if err != nil {
 		return response, templateAPIError(r, namespace, name, err)
@@ -102,7 +102,7 @@ func (sc *Controller) ReserveTemplate(r *http.Request) (web.ApiResponse[models.T
 
 func (sc *Controller) GetTemplateFileUpload(r *http.Request) (web.ApiResponse[models.TemplateBuildFileUpload], *web.ApiError) {
 	var response web.ApiResponse[models.TemplateBuildFileUpload]
-	namespace, _, _, apiErr := sc.templateBuildRequest(r)
+	namespace, _, apiErr := sc.templateBuildRequest(r)
 	if apiErr != nil {
 		return response, apiErr
 	}
@@ -148,7 +148,7 @@ func (sc *Controller) GetTemplateFileUpload(r *http.Request) (web.ApiResponse[mo
 
 func (sc *Controller) SubmitTemplate(r *http.Request) (web.ApiResponse[struct{}], *web.ApiError) {
 	var response web.ApiResponse[struct{}]
-	namespace, runtimes, acceleration, apiErr := sc.templateBuildRequest(r)
+	namespace, extensions, apiErr := sc.templateBuildRequest(r)
 	if apiErr != nil {
 		return response, apiErr
 	}
@@ -164,9 +164,12 @@ func (sc *Controller) SubmitTemplate(r *http.Request) (web.ApiResponse[struct{}]
 	if apiErr != nil {
 		return response, apiErr
 	}
+	if extensions.WarmPoolSize != nil && len(recipe.Steps) != 0 {
+		return response, badRequest("warm pools require a static image Build without steps")
+	}
 	if err := sc.manager.SubmitTemplateBuild(r.Context(), infra.SubmitTemplateBuildOptions{
 		Namespace: namespace, Name: name, BuildID: r.PathValue("buildID"),
-		Image: recipe.Image, Steps: recipe.Steps, OpenKruise: infra.OpenKruiseTemplateBuildOptions{AccelerateArtifacts: acceleration, Runtimes: runtimes},
+		Image: recipe.Image, Steps: recipe.Steps, OpenKruise: extensions,
 	}); err != nil {
 		return response, templateAPIError(r, namespace, name, err)
 	}
@@ -175,7 +178,7 @@ func (sc *Controller) SubmitTemplate(r *http.Request) (web.ApiResponse[struct{}]
 
 func (sc *Controller) GetTemplateBuildStatus(r *http.Request) (web.ApiResponse[models.TemplateBuildInfo], *web.ApiError) {
 	var response web.ApiResponse[models.TemplateBuildInfo]
-	namespace, _, _, apiErr := sc.templateBuildRequest(r)
+	namespace, _, apiErr := sc.templateBuildRequest(r)
 	if apiErr != nil {
 		return response, apiErr
 	}
@@ -204,13 +207,13 @@ func (sc *Controller) GetTemplateBuildStatus(r *http.Request) (web.ApiResponse[m
 	return web.ApiResponse[models.TemplateBuildInfo]{Code: http.StatusOK, Body: body}, nil
 }
 
-func (sc *Controller) templateBuildRequest(r *http.Request) (namespace string, runtimes []string, acceleration bool, apiErr *web.ApiError) {
+func (sc *Controller) templateBuildRequest(r *http.Request) (string, infra.OpenKruiseTemplateBuildOptions, *web.ApiError) {
 	user := GetUserFromContext(r.Context())
 	if user == nil {
-		return "", nil, false, &web.ApiError{Code: http.StatusUnauthorized, Message: msgUserNotFound}
+		return "", infra.OpenKruiseTemplateBuildOptions{}, &web.ApiError{Code: http.StatusUnauthorized, Message: msgUserNotFound}
 	}
-	runtimes, acceleration, apiErr = templateBuildHeaders(r)
-	return sc.templateNamespace(user), runtimes, acceleration, apiErr
+	extensions, apiErr := templateBuildHeaders(r)
+	return sc.templateNamespace(user), extensions, apiErr
 }
 
 func (sc *Controller) templateNamespace(user *models.CreatedTeamAPIKey) string {
@@ -232,33 +235,58 @@ func templateRef(value string) (name, tag string, apiErr *web.ApiError) {
 	return name, tag, nil
 }
 
-func templateBuildHeaders(r *http.Request) ([]string, bool, *web.ApiError) {
-	var runtimes []string
-	var acceleration bool
+func templateBuildHeaders(r *http.Request) (infra.OpenKruiseTemplateBuildOptions, *web.ApiError) {
+	var opts infra.OpenKruiseTemplateBuildOptions
 	for key, values := range r.Header {
 		name := strings.ToLower(key)
 		if !strings.HasPrefix(name, "x-e2b-kruise-") {
 			continue
 		}
 		if len(values) != 1 {
-			return nil, false, badRequest("header %s must occur once", name)
+			return opts, badRequest("header %s must occur once", name)
 		}
 		switch name {
 		case "x-e2b-kruise-runtime":
 			if len(validation.IsDNS1123Subdomain(values[0])) > 0 {
-				return nil, false, badRequest("x-e2b-kruise-runtime must name a runtime")
+				return opts, badRequest("x-e2b-kruise-runtime must name a runtime")
 			}
-			runtimes = []string{values[0]}
+			opts.Runtimes = []string{values[0]}
+		case "x-e2b-kruise-image-pull-secrets":
+			for secret := range strings.SplitSeq(values[0], ",") {
+				secret = strings.TrimSpace(secret)
+				if len(validation.IsDNS1123Subdomain(secret)) > 0 {
+					return opts, badRequest("%s must list valid Secret names", name)
+				}
+				opts.ImagePullSecrets = append(opts.ImagePullSecrets, secret)
+			}
 		case "x-e2b-kruise-artifacts-acceleration":
-			acceleration = values[0] == "true"
-			if !acceleration && values[0] != "false" {
-				return nil, false, badRequest("%s must be true or false", name)
+			opts.AccelerateArtifacts = values[0] == "true"
+			if !opts.AccelerateArtifacts && values[0] != "false" {
+				return opts, badRequest("%s must be true or false", name)
 			}
+		case models.ExtensionHeaderWarmPoolSize:
+			size, err := strconv.ParseInt(values[0], 10, 32)
+			if err != nil || size < 0 {
+				return opts, badRequest("%s must be a non-negative 32-bit integer", name)
+			}
+			opts.WarmPoolSize = ptr.To(int32(size))
+		case models.ExtensionHeaderWarmPoolTag:
+			tag, apiErr := parseTemplateTag(values[0])
+			if apiErr != nil {
+				return opts, apiErr
+			}
+			opts.WarmPoolTag = tag
 		default:
-			return nil, false, badRequest("header %s is not supported", name)
+			return opts, badRequest("header %s is not supported", name)
 		}
 	}
-	return runtimes, acceleration, nil
+	if opts.WarmPoolTag != "" && opts.WarmPoolSize == nil {
+		return opts, badRequest("%s requires %s", models.ExtensionHeaderWarmPoolTag, models.ExtensionHeaderWarmPoolSize)
+	}
+	if opts.WarmPoolTag == defaultTag {
+		opts.WarmPoolTag = ""
+	}
+	return opts, nil
 }
 
 func decodeTemplateRequest(r *http.Request, target any) *web.ApiError {
@@ -339,6 +367,12 @@ func templateAPIError(r *http.Request, namespace, name string, err error) *web.A
 		}
 		klog.FromContext(r.Context()).Error(err, "template operation failed", "statusCode", code,
 			"namespace", namespace, "template", name, "buildID", r.PathValue("buildID"))
+	}
+	if errors.Is(err, managererrors.ErrTemplatePoolProvisioning) {
+		if code >= http.StatusInternalServerError || code == http.StatusForbidden {
+			message = managererrors.ErrTemplatePoolProvisioning.Error() + ": " + message
+		}
+		message = "Build " + r.PathValue("buildID") + " accepted, " + message
 	}
 	return &web.ApiError{Code: code, Message: message}
 }

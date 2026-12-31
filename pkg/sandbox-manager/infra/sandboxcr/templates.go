@@ -60,6 +60,14 @@ func templateRuntimes(names []string) []string {
 	return runtimes
 }
 
+func templatePullSecrets(names []string) []corev1.LocalObjectReference {
+	var refs []corev1.LocalObjectReference
+	for _, name := range names {
+		refs = append(refs, corev1.LocalObjectReference{Name: name})
+	}
+	return refs
+}
+
 func (i *Infra) CreateTemplateBuild(ctx context.Context, opts infra.CreateTemplateBuildOptions) error {
 	scope, err := i.templateScopeLabels(opts.Namespace, opts.Name, opts.BuildSandboxID)
 	if err != nil {
@@ -80,7 +88,8 @@ func (i *Infra) CreateTemplateBuild(ctx context.Context, opts infra.CreateTempla
 		Spec: v1alpha1.SandboxTemplateSpec{
 			Backend: v1alpha1.SandboxTemplateBackendKubernetes,
 			Template: &corev1.PodTemplateSpec{Spec: corev1.PodSpec{
-				Containers: []corev1.Container{{Name: sandboxtemplate.BuildContainerName, Resources: envelope}},
+				Containers:       []corev1.Container{{Name: sandboxtemplate.BuildContainerName, Resources: envelope}},
+				ImagePullSecrets: templatePullSecrets(opts.OpenKruise.ImagePullSecrets),
 			}},
 			Runtimes: runtimes,
 		},
@@ -180,6 +189,10 @@ func submittedVersion(version *v1alpha1.SandboxTemplate, opts infra.SubmitTempla
 	container := sandboxtemplate.BusinessContainer(desired.Spec.Template)
 	if container == nil {
 		return nil, managererrors.NewError(managererrors.ErrorBadRequest, "template build %s has no %s container", opts.BuildID, sandboxtemplate.BuildContainerName)
+	}
+	// The Build Pod may already be running with the secrets reserved on the Draft.
+	if names := opts.OpenKruise.ImagePullSecrets; len(names) > 0 && !slices.Equal(templatePullSecrets(names), desired.Spec.Template.Spec.ImagePullSecrets) {
+		return nil, managererrors.NewError(managererrors.ErrorConflict, "reserved image pull secrets are immutable")
 	}
 	container.Image = opts.Image
 	desired.Spec.BuildOptions = templateBuildOptions(opts.Steps)

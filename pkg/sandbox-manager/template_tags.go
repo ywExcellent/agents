@@ -196,7 +196,14 @@ func (m *SandboxManager) RemoveTemplateTags(ctx context.Context, namespace, name
 	if !ok {
 		return managererrors.ErrTemplateBuildUnsupported
 	}
-	return provider.RemoveTemplateBuildTags(ctx, namespace, name, tags)
+	pools, err := provider.ListTemplatePools(ctx, namespace, name, tags)
+	if err != nil {
+		return err
+	}
+	if err := provider.RemoveTemplateBuildTags(ctx, namespace, name, tags); err != nil {
+		return err
+	}
+	return provider.DeleteTemplatePools(ctx, namespace, pools)
 }
 
 // A group with only pending Builds exists but has no Ready assignments.

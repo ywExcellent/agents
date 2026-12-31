@@ -24,16 +24,58 @@ import (
 	"strconv"
 
 	apps "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/rand"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
 	"github.com/openkruise/agents/pkg/lifecycle/pool"
 	"github.com/openkruise/agents/pkg/sandboxtemplate"
+	"github.com/openkruise/agents/pkg/utils/fieldindex"
 )
+
+// syncFollowTarget writes the fields needed by the normal rollout path.
+// A changed binding triggers a new reconcile through the SandboxSet watch.
+func (r *Reconciler) syncFollowTarget(ctx context.Context, set *agentsv1alpha1.SandboxSet, ref string) (bool, error) {
+	name, tag, err := sandboxtemplate.FollowReference(ref)
+	if err != nil {
+		return false, err
+	}
+	var versions agentsv1alpha1.SandboxTemplateList
+	if err := r.List(ctx, &versions, client.InNamespace(set.Namespace),
+		client.MatchingFields{fieldindex.IndexNameForTemplateName: name}, client.UnsafeDisableDeepCopy); err != nil {
+		return false, fmt.Errorf("list Builds for %s: %w", ref, err)
+	}
+	build := sandboxtemplate.LatestReadyBuild(ctx, versions.Items, tag)
+	next := *set
+	spec := &next.Spec
+	spec.TemplateRef = nil
+	if build != nil && sandboxtemplate.IsStaticReady(build) {
+		source := &build.Spec
+		spec.TemplateRef = &agentsv1alpha1.SandboxTemplateRef{Name: build.Name}
+		spec.StartupMode = source.StartupMode
+		spec.Runtimes = source.Runtimes
+		spec.VolumeClaimTemplates = source.VolumeClaimTemplates
+		spec.PersistentContents = source.PersistentContents
+		spec.Probes = source.Probes
+		spec.PauseStrategy = source.PauseStrategy
+		spec.AutoPausePolicy = source.AutoPausePolicy
+		spec.Lifecycle = source.Lifecycle
+	}
+	if equality.Semantic.DeepEqual(set.Spec, next.Spec) {
+		return false, nil
+	}
+	// The patch response must not overwrite slices borrowed from the informer.
+	if err := r.Patch(ctx, next.DeepCopy(), client.MergeFromWithOptions(set, client.MergeFromWithOptimisticLock{})); err != nil {
+		return false, fmt.Errorf("bind pool to %s: %w", ref, err)
+	}
+	logf.FromContext(ctx).Info("updated pool binding", "reference", ref, "target", next.Spec.TemplateRef)
+	return true, nil
+}
 
 // buildSandboxTemplateSpec constructs the effective SandboxTemplateSpec from a
 // SandboxSet, handling both inline template and templateRef cases.

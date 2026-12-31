@@ -40,6 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/openkruise/agents/api/v1alpha1"
+	"github.com/openkruise/agents/pkg/sandboxtemplate"
 	"github.com/openkruise/agents/pkg/utils/fieldindex"
 )
 
@@ -60,6 +61,11 @@ func TestSandboxSetValidatingHandler_Handle(t *testing.T) {
 	err := v1alpha1.AddToScheme(scheme.Scheme)
 	require.NoError(t, err)
 
+	followPool := func(ref string) *v1alpha1.SandboxSet {
+		return &v1alpha1.SandboxSet{ObjectMeta: metav1.ObjectMeta{
+			Name: "pool", Namespace: "default", Annotations: map[string]string{sandboxtemplate.FollowTemplateAnnotation: ref},
+		}}
+	}
 	tests := []struct {
 		name       string
 		sandboxSet *v1alpha1.SandboxSet
@@ -69,6 +75,11 @@ func TestSandboxSetValidatingHandler_Handle(t *testing.T) {
 		expectError  bool
 		errorMessage string
 	}{
+		{name: "follow before first Build", sandboxSet: followPool("app:prod"), expectAllow: true},
+		{
+			name: "pinned Build is a fixed reference", sandboxSet: followPool("app:30580833-2078-4042-80f2-438d452c183d"),
+			expectError: true, errorMessage: "spec.templateRef",
+		},
 		{
 			name: "Valid SandboxSet",
 			sandboxSet: &v1alpha1.SandboxSet{

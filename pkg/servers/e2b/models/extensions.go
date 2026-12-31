@@ -89,6 +89,7 @@ const (
 	// ExtensionHeaderWarmPoolSize sets the non-negative initial replica count
 	// of the requested companion SandboxSet.
 	ExtensionHeaderWarmPoolSize                 = ExtensionHeaderPrefix + "warmpool-size"
+	ExtensionHeaderWarmPoolTag                  = ExtensionHeaderPrefix + "warmpool-tag"
 	ExtensionHeaderSnapshotKeepRunning          = ExtensionHeaderPrefix + "snapshot-keep-running"
 	ExtensionHeaderSnapshotTTL                  = ExtensionHeaderPrefix + "snapshot-ttl"
 	ExtensionHeaderSnapshotPersistentContents   = ExtensionHeaderPrefix + "snapshot-persistent-contents"

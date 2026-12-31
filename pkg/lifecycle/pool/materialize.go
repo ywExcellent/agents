@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
+	"github.com/openkruise/agents/pkg/sandboxtemplate"
 	"github.com/openkruise/agents/pkg/utils"
 )
 
@@ -74,7 +75,8 @@ func RevisionHash(spec *agentsv1alpha1.SandboxTemplateSpec) (string, error) {
 
 // CandidatesForBuild keeps Sandboxes whose pool still serves the Build's
 // template name and workload revision. A rollout can leave old members in the index.
-func CandidatesForBuild(ctx context.Context, reader client.Reader, stock []*agentsv1alpha1.Sandbox, version *agentsv1alpha1.SandboxTemplate, revision string) ([]*agentsv1alpha1.Sandbox, error) {
+func CandidatesForBuild(ctx context.Context, reader client.Reader, stock []*agentsv1alpha1.Sandbox, version *agentsv1alpha1.SandboxTemplate, revision, requested string) ([]*agentsv1alpha1.Sandbox, error) {
+	requested = sandboxtemplate.FollowKey(requested)
 	var candidates []*agentsv1alpha1.Sandbox
 	// Check the current reference once per pool, without modifying shared cache slices.
 	eligible := make(map[types.UID]bool)
@@ -83,7 +85,7 @@ func CandidatesForBuild(ctx context.Context, reader client.Reader, stock []*agen
 		matches, checked := eligible[owner.UID]
 		if !checked {
 			var err error
-			matches, err = poolMatchesBuild(ctx, reader, owner, version, revision)
+			matches, err = poolMatchesBuild(ctx, reader, owner, version, revision, requested)
 			if err != nil {
 				return nil, fmt.Errorf("check pool %s: %w", owner.Name, err)
 			}
@@ -96,7 +98,7 @@ func CandidatesForBuild(ctx context.Context, reader client.Reader, stock []*agen
 	return candidates, nil
 }
 
-func poolMatchesBuild(ctx context.Context, c client.Reader, owner *metav1.OwnerReference, version *agentsv1alpha1.SandboxTemplate, revision string) (bool, error) {
+func poolMatchesBuild(ctx context.Context, c client.Reader, owner *metav1.OwnerReference, version *agentsv1alpha1.SandboxTemplate, revision, requested string) (bool, error) {
 	set := &agentsv1alpha1.SandboxSet{}
 	key := client.ObjectKey{Namespace: version.Namespace, Name: owner.Name}
 	if err := c.Get(ctx, key, set); err != nil {
@@ -111,6 +113,12 @@ func poolMatchesBuild(ctx context.Context, c client.Reader, owner *metav1.OwnerR
 	ref := set.Spec.TemplateRef
 	if ref == nil || set.Status.UpdateRevision != revision {
 		return false, nil
+	}
+	// Two tags can point to the same Build but reserve distinct capacity.
+	if follow := set.Annotations[sandboxtemplate.FollowTemplateAnnotation]; follow != "" {
+		if requested == "" || sandboxtemplate.FollowKey(follow) != requested {
+			return false, nil
+		}
 	}
 	if ref.Name == version.Name {
 		return true, nil
@@ -158,7 +166,16 @@ func NewSandboxFromSandboxSet(sbs *agentsv1alpha1.SandboxSet, refTemplate *agent
 			},
 		},
 	}
+	follow := sbs.Annotations[sandboxtemplate.FollowTemplateAnnotation]
+	if follow != "" && refTemplate != nil {
+		sbx.Labels = sandboxtemplate.ScopeLabels(refTemplate.Labels)
+	}
 	inheritPodMetadata(sbx, templateName)
+	// Index manual followers by pool name too. Build claims check the live
+	// pool reference, never this creation-time annotation.
+	if follow != "" && sandboxtemplate.ManagedPoolRef(sbs) == "" {
+		sbx.Annotations[sandboxtemplate.FollowTemplateAnnotation] = follow
+	}
 	sbx.Labels[agentsv1alpha1.LabelSandboxPool] = sbs.Name
 	sbx.Labels[agentsv1alpha1.LabelSandboxTemplate] = templateName
 	sbx.Labels[agentsv1alpha1.LabelSandboxIsClaimed] = "false"

@@ -71,6 +71,15 @@ func (h *SandboxSetValidatingHandler) Handle(ctx context.Context, req admission.
 	var errList field.ErrorList
 	errList = append(errList, validateSandboxSetMetadata(obj.ObjectMeta, field.NewPath("metadata"))...)
 	errList = append(errList, validateSandboxSetSpec(obj.Spec, field.NewPath("spec"))...)
+	if ref, follows := obj.Annotations[sandboxtemplate.FollowTemplateAnnotation]; follows {
+		if _, _, err := sandboxtemplate.FollowReference(ref); err != nil {
+			path := field.NewPath("metadata", "annotations").Key(sandboxtemplate.FollowTemplateAnnotation)
+			errList = append(errList, field.Invalid(path, ref, err.Error()))
+		}
+		if obj.Spec.Template != nil {
+			errList = append(errList, field.Forbidden(field.NewPath("spec", "template"), "cannot combine an inline template with follow-template"))
+		}
+	}
 	if len(errList) > 0 {
 		return admission.Errored(http.StatusUnprocessableEntity, errList.ToAggregate())
 	}
@@ -99,6 +108,10 @@ func (h *SandboxSetValidatingHandler) Handle(ctx context.Context, req admission.
 		old := &agentsv1alpha1.SandboxSet{}
 		if err := h.Decoder.DecodeRaw(req.OldObject, old); err != nil {
 			return admission.Errored(http.StatusBadRequest, err)
+		}
+		if _, wasFollowing := old.Annotations[sandboxtemplate.FollowTemplateAnnotation]; wasFollowing &&
+			obj.Annotations[sandboxtemplate.FollowTemplateAnnotation] == "" && obj.Spec.TemplateRef == nil && obj.Spec.Template == nil {
+			return admission.Denied("supply a template or templateRef when removing follow-template from an unbound pool")
 		}
 		templateRefChanged = !equality.Semantic.DeepEqual(old.Spec.TemplateRef, obj.Spec.TemplateRef)
 		// Enabling Reclaim also changes volume compatibility for an existing reference.

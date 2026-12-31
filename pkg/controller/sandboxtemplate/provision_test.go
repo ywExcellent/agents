@@ -108,6 +108,7 @@ func TestBuildSandboxEnvelope(t *testing.T) {
 	withPlaceholderImage(t)
 	version := modelFixtures()
 	version.Labels[api.LabelSandboxID] = "build-aaaaaaaaaaaac"
+	version.Spec.Template.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "platform"}, {Name: "team"}}
 	r := modelReconciler(t, version)
 	present, err := r.ensureBuildSandbox(t.Context(), version)
 	require.NoError(t, err)
@@ -129,6 +130,7 @@ func TestBuildSandboxEnvelope(t *testing.T) {
 	pod := box.Spec.Template.Spec
 	require.Equal(t, corev1.RestartPolicyNever, pod.RestartPolicy)
 	require.False(t, *pod.AutomountServiceAccountToken)
+	require.Equal(t, version.Spec.Template.Spec.ImagePullSecrets, pod.ImagePullSecrets)
 	require.Len(t, pod.Containers, 1)
 	container := pod.Containers[0]
 	require.Equal(t, "business", container.Name)

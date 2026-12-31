@@ -31,6 +31,7 @@ import (
 	"github.com/openkruise/agents/pkg/sandboxid"
 	"github.com/openkruise/agents/pkg/sandboxobservation"
 	"github.com/openkruise/agents/pkg/sandboxstate"
+	"github.com/openkruise/agents/pkg/sandboxtemplate"
 	"github.com/openkruise/agents/pkg/utils"
 	"github.com/openkruise/agents/pkg/utils/fieldindex"
 )
@@ -64,13 +65,12 @@ type IndexFunc struct {
 	OptionalGVK schema.GroupVersionKind
 }
 
-// SandboxManagerTemplateIndex is registered only on the sandbox-manager's
-// cache. The controller already registers it through RegisterFieldIndexes.
-func SandboxManagerTemplateIndex() IndexFunc {
-	return IndexFunc{
-		Obj:       &agentsv1alpha1.SandboxTemplate{},
-		FieldName: fieldindex.IndexNameForTemplateName,
-		Extract:   fieldindex.TemplateNameIndexFunc,
+// SandboxManagerTemplateIndexes mirrors the template indexes registered by
+// the independent controllers. The gateway does not need either index.
+func SandboxManagerTemplateIndexes() []IndexFunc {
+	return []IndexFunc{
+		{Obj: &agentsv1alpha1.SandboxTemplate{}, FieldName: fieldindex.IndexNameForTemplateName, Extract: fieldindex.TemplateNameIndexFunc},
+		{Obj: &agentsv1alpha1.SandboxSet{}, FieldName: fieldindex.IndexNameForSandboxSetTemplateRef, Extract: fieldindex.SandboxSetTemplateRefIndexFunc},
 	}
 }
 
@@ -99,7 +99,11 @@ func GetIndexFuncs() []IndexFunc {
 						name := sbx.Annotations[agentsv1alpha1.AnnotationTemplateName]
 						revision := sbx.Labels[agentsv1alpha1.LabelTemplateHash]
 						if name != "" && revision != "" {
-							return []string{tmpl, BuildPoolKey(name, revision, sbx.Spec.StartupMode)}
+							keys := []string{tmpl, BuildPoolKey(name, revision, sbx.Spec.StartupMode)}
+							if sbx.Annotations[sandboxtemplate.FollowTemplateAnnotation] != "" {
+								keys = append(keys, sbx.Labels[agentsv1alpha1.LabelSandboxPool])
+							}
+							return keys
 						}
 						return []string{tmpl}
 					}
@@ -140,7 +144,8 @@ func GetIndexFuncs() []IndexFunc {
 			FieldName: IndexTemplateID,
 			Extract: func(obj client.Object) []string {
 				sbs, ok := obj.(*agentsv1alpha1.SandboxSet)
-				if !ok {
+				// Managed pools are inventory for Build requests, not separate public templates.
+				if !ok || sandboxtemplate.ManagedPoolRef(sbs) != "" {
 					return nil
 				}
 				return []string{sbs.Name}

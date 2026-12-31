@@ -119,7 +119,7 @@ func TestCreateTemplateBuild(t *testing.T) {
 	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: opts.Namespace, Name: "st-" + opts.BuildID}, &v))
 	assert.Equal(t, "manager", v.Labels["scope"])
 	assert.Equal(t, opts.Name, v.Labels[v1alpha1.LabelTemplateName])
-	tags := templateTags(t.Context(), &v)
+	tags := sandboxtemplate.Tags(t.Context(), &v)
 	require.Len(t, tags, 2)
 	assert.WithinDuration(t, time.Now(), tags["v1"], time.Minute)
 	assert.Equal(t, tags["v1"], tags["latest"], "reservation stamps all tags together")
@@ -127,6 +127,7 @@ func TestCreateTemplateBuild(t *testing.T) {
 	require.Len(t, v.Spec.Template.Spec.Containers, 1)
 	container := v.Spec.Template.Spec.Containers[0]
 	assert.Empty(t, container.Image)
+	assert.Nil(t, v.Spec.Template.Spec.ImagePullSecrets)
 	assert.Equal(t, opts.CPUCount, container.Resources.Requests.Cpu().Value())
 	assert.Equal(t, opts.MemoryMB*1024*1024, container.Resources.Requests.Memory().Value())
 	assert.Equal(t, container.Resources.Requests, container.Resources.Limits)
@@ -175,6 +176,12 @@ func TestSubmitTemplateBuild(t *testing.T) {
 		}},
 		{name: "different definition", mutate: func(v *v1alpha1.SandboxTemplate, o *infra.SubmitTemplateBuildOptions) {
 			v.Spec.Template.Spec.Containers[0].Image = "other:1"
+		}, code: managererrors.ErrorConflict},
+		{name: "keep reserved pull secrets when omitted", mutate: func(v *v1alpha1.SandboxTemplate, _ *infra.SubmitTemplateBuildOptions) {
+			v.Spec.Template.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "registry"}}
+		}},
+		{name: "cannot add pull secrets on submit", mutate: func(_ *v1alpha1.SandboxTemplate, o *infra.SubmitTemplateBuildOptions) {
+			o.OpenKruise.ImagePullSecrets = []string{"registry"}
 		}, code: managererrors.ErrorConflict},
 		{name: "runtime mismatch", mutate: func(v *v1alpha1.SandboxTemplate, o *infra.SubmitTemplateBuildOptions) {
 			o.OpenKruise.Runtimes = []string{"other"}
@@ -241,6 +248,7 @@ func TestSubmitTemplateBuild(t *testing.T) {
 			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(v), &got))
 			assert.Equal(t, o.Image, got.Spec.Template.Spec.Containers[0].Image)
 			assert.Equal(t, v.Spec.Runtimes, got.Spec.Runtimes)
+			assert.Equal(t, v.Spec.Template.Spec.ImagePullSecrets, got.Spec.Template.Spec.ImagePullSecrets)
 			assert.Equal(t, &v1alpha1.SandboxTemplateBuildOptions{Steps: wantSteps}, got.Spec.BuildOptions)
 			assert.Equal(t, &v1alpha1.CheckpointStrategy{Enable: true}, got.Spec.Checkpoint)
 			assert.Equal(t, &v1alpha1.ArtifactsAccelerationStrategy{Enable: true}, got.Spec.ArtifactsAcceleration)

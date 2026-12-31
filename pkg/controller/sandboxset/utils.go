@@ -25,6 +25,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
+	"github.com/openkruise/agents/pkg/sandboxtemplate"
 	"github.com/openkruise/agents/pkg/utils/expectations"
 )
 
@@ -44,22 +45,33 @@ type GroupedSandboxes struct {
 	Available []*agentsv1alpha1.Sandbox // Initialized but not yet claimed Sandboxes
 	Used      []*agentsv1alpha1.Sandbox // Sandboxes claimed by client agents
 	Dead      []*agentsv1alpha1.Sandbox // Sandboxes should be deleted
+
+	// Following pools also match fields excluded from the workload hash.
+	followName  string
+	startupMode agentsv1alpha1.StartupMode
 }
 
 // initStatusResult bundles the output of initNewStatus to avoid excessive return values.
 type initStatusResult struct {
 	status         *agentsv1alpha1.SandboxSetStatus
 	legacyRevision string
+	suspended      bool
 }
 
 func (r *Reconciler) initNewStatus(ctx context.Context, ss *agentsv1alpha1.SandboxSet) (*initStatusResult, error) {
 	newStatus := ss.Status.DeepCopy()
+	newStatus.ObservedGeneration = ss.Generation
+	if sandboxtemplate.WaitingForBuild(ss) {
+		// No static target. Drain idle members without materializing a revision.
+		newStatus.CurrentRevision, newStatus.UpdateRevision = "", ""
+		newStatus.UpdatedReplicas, newStatus.UpdatedAvailableReplicas = 0, 0
+		return &initStatusResult{status: newStatus, suspended: true}, nil
+	}
 	hash, name, err := r.ensureTemplateRevision(ctx, ss)
 	if err != nil {
 		return nil, err
 	}
 	newStatus.UpdateRevision = hash
-	newStatus.ObservedGeneration = ss.Generation
 	newStatus.CurrentRevision = name
 
 	// Compute legacy hash for backward compatibility with sandboxes created

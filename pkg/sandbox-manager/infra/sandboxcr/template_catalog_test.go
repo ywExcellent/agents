@@ -298,7 +298,7 @@ func TestAssignTemplateBuildTags(t *testing.T) {
 		assert.Equal(t, "a", id)
 		updated := &v1alpha1.SandboxTemplate{}
 		require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: "default", Name: "st-a"}, updated))
-		tags := templateTags(t.Context(), updated)
+		tags := sandboxtemplate.Tags(t.Context(), updated)
 		assert.WithinDuration(t, time.Now(), tags["prod"], time.Minute)
 		assert.Equal(t, tags["prod"], tags["v1"])
 
@@ -307,7 +307,7 @@ func TestAssignTemplateBuildTags(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, changed)
 		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(v), updated))
-		assert.Equal(t, map[string]time.Time{"prod": tags["prod"]}, templateTags(t.Context(), updated))
+		assert.Equal(t, map[string]time.Time{"prod": tags["prod"]}, sandboxtemplate.Tags(t.Context(), updated))
 		changed, err = i.updateBuildTags(t.Context(), updated, nil, []string{"v1"})
 		require.NoError(t, err)
 		require.False(t, changed)

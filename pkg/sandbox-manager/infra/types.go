@@ -47,8 +47,16 @@ type TemplateBuild struct {
 	Tags map[string]time.Time
 }
 
+// TemplatePool identifies the managed pool selected for conditional deletion.
+type TemplatePool struct {
+	Name, UID string
+}
+
 type OpenKruiseTemplateBuildOptions struct {
+	WarmPoolSize        *int32
+	WarmPoolTag         string
 	Runtimes            []string
+	ImagePullSecrets    []string
 	AccelerateArtifacts bool
 }
 

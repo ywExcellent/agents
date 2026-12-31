@@ -6,10 +6,11 @@ reviewers:
   - "@zmberg"
   - "@furykerry"
 creation-date: 2026-09-16
-last-updated: 2026-12-21
+last-updated: 2026-12-31
 status: provisional
 see-also:
   - "/docs/proposals/20260123-sandbox-template.md"
+  - "/docs/proposals/20261231-sandboxset-template-tracking-and-warm-pools.md"
 ---
 
 # Sandbox Template Build and E2B Compatibility
@@ -149,12 +150,12 @@ It does not own, read, or create any name-level resource.
 
 ### Not in This Proposal (Deferred)
 
-1. `from_template`, private image-registry credentials, `minFreeDiskMb`,
+1. `from_template`, inline registry credentials, `minFreeDiskMb`,
    start and ready commands, and team-qualified names.
 2. Durable build logs and log history. The status endpoint reports only
    the current Build condition.
-3. Custom Template APIs, automatic pool provisioning, pool selection
-   policies and explicit rebuild APIs.
+3. Custom Template APIs, custom pool selection policies and explicit
+   rebuild APIs. [Automatic warm pools](./20261231-sandboxset-template-tracking-and-warm-pools.md) have a separate proposal.
 4. Deployment-specific accelerators and checkpoint pre-warming. This
    proposal covers image pre-pulling through OpenKruise.
 5. Other build backends. This build entry speaks the `k8s` vocabulary
@@ -417,7 +418,7 @@ of this state lives on the Version itself; nothing is kept elsewhere.
 
 | Metadata | What it holds |
 | --- | --- |
-| Version name and Spec | The Version name, reserved CPU/memory envelope and runtime declarations. |
+| Version name and Spec | The Version name, reserved CPU and memory, runtimes and image pull Secret names. |
 | Version `LabelTemplateName` label | The immutable T, used with the namespace for grouping and for recognizing managed Versions. |
 | Version `e2b.agents.kruise.io/template-tags` annotation | The tags this Build holds, as a JSON object mapping each tag to its assignment time. Written at reservation; lives outside the frozen Spec. |
 | Build Sandbox Spec | Derived by the build controller from the Version envelope and the configured placeholder image reference, without tag resolution. |
@@ -426,8 +427,8 @@ of this state lives on the Version itself; nothing is kept elsewhere.
 - **Draft vs. submitted.** A Version with no container image is a Draft. A
   Version with an image has been submitted, and its Pod template must pass
   normal Kubernetes validation. Neither detection nor admission imposes a
-  single-container limit. A Draft stores its reserved resources and
-  runtimes directly.
+  single-container limit. A Draft stores its reserved resources, runtimes
+  and image pull Secret references directly.
 - **What submission does.** Admission validates the immutable
   template-name label, preserves each named container's resources and the
   runtime envelope, and freezes the Spec. The image is written together
@@ -506,21 +507,21 @@ explicit `buildID` path parameter.
 | --- | --- | --- |
 | Reserve | POST `/v3/templates` | 202 with T, the public Build UUID and metadata. |
 | Probe COPY input | GET `/templates/{T}/files/{hash}` | 201 with `present: false`, the upload `url`, and the Build Sandbox runtime token in `headers.X-Access-Token`. |
-| Submit | POST `/v2/templates/{T}/builds/{buildID}` | Empty 202. |
+| Submit | POST `/v2/templates/{T}/builds/{buildID}` | Empty 202. If a warm pool was requested, the pool exists but may still be filling. |
 | Build status | GET `/templates/{T}/builds/{buildID}/status` | 200 with status, the requested templateID, Build UUID, the current progress entry when available, and a sanitized failure reason when applicable. |
 | Alias/existence | GET `/templates/aliases/{alias}` | 200 for a nonempty group when checking `name` or `name:default`. Other tags and Build IDs require a matching Ready Build. A miss returns 404. |
 | Assign tags | POST `/templates/tags` | 201 with only the tags assigned by this request and the target Build UUID. |
-| Remove tags | DELETE `/templates/tags` | 204 after removing the named tags from every holder. |
+| Remove tags | DELETE `/templates/tags` | 204 after removing the named tags from every holder and requesting deletion of the corresponding managed pools. |
 | List tags | GET `/templates/{T}/tags` | 200 with the latest assignment of each tag, including `default`, regardless of Build status. |
 | Tag groups | GET `/templates/{T}/tags/groups` | 200 with per-tag ready assignments, latest first, paginated. |
 | Tag count | GET `/templates/{T}/tags/count` | 200 with the number of distinct ready tags. |
 | Tag existence | GET `/templates/{T}/tags/exists` | 200 with `exists` (at least one ready assignment) and the normalized tag. |
 | Tag assignments | GET `/templates/{T}/tags/{tag}/assignments` | 200 with that tag's ready assignments, latest first, keyset-paginated. |
-| List | GET `/v2/templates` | SandboxSets and template groups ordered by creation time, newest first, as in V1. Rebuilding a group does not reset its creation time. The default Ready Version supplies the delivery fields when available; buildStatus follows the newest Build. Supports limit (1–100, default 100) and nextToken, with X-Next-Token when more results exist. Scope is derived from the authenticated team, not a teamID query. |
+| List | GET `/v2/templates` | User-managed SandboxSets and template groups ordered by creation time, newest first, as in V1. Managed warm pools are hidden. Rebuilding a group does not reset its creation time. The default Ready Version supplies the delivery fields when available; buildStatus follows the newest Build. Supports limit (1–100, default 100) and nextToken, with X-Next-Token when more results exist. Scope is derived from the authenticated team, not a teamID query. |
 | Details (v1) | GET `/templates/{T}` | Template summary and visible Builds, newest first. Supports limit, nextToken and X-Next-Token. Pinned or tagged references return one matching Build. |
 | Details (v2) | GET `/v2/templates/{T}` | Template identity and latest buildStatus, plus defaultBuild only when a Ready Version exists. Use the template name without a tag. |
 | Build history | GET `/templates/{T}/builds` | Visible Builds newest first, including pending and failed Builds; supports statuses, tags, limit and nextToken. Explicit tags follow the most recent assignment to a Ready Build. The implicit default follows Build creation time. |
-| Delete | DELETE `/templates/{T}` | 204 after accepting deletion of the Versions found under that name at request time. Delivered Sandboxes and referencing SandboxSets do not block deletion or get deleted. New Builds after the selection are unaffected. Non-default tag references use the full legacy Checkpoint ID and leave the Build group untouched. A missing Checkpoint also returns 204. |
+| Delete | DELETE `/templates/{T}` | 204 after accepting deletion of the managed pools and Versions selected under that name. Delivered Sandboxes and manual SandboxSets are preserved. New Builds after the selection are unaffected. Non-default tag references use the full legacy Checkpoint ID and leave the Build group untouched. A missing Checkpoint also returns 204. |
 | Create instance | POST `/sandboxes` | 201 after existing delivery, runtime initialization, and request-level configuration. |
 
 ### Tags
@@ -604,9 +605,9 @@ Content-Type: application/json
 
 1. Manager generates a fresh Build UUID and reserves an independent Draft in
    the caller's namespace with `LabelTemplateName: T`, the requested
-   resources, runtimes, and tags. The build controller creates the Version-owned
-   Build Sandbox. Concurrent requests for the same namespace and T create
-   distinct Versions with no shared reservation record. Reservation
+   resources, runtimes, tags and image pull Secret names. The controller
+   creates the Version-owned Build Sandbox. Concurrent requests for the same
+   namespace and T create distinct Versions with no shared reservation record. Reservation
    returns without scanning or deleting older Versions.
    Reconciliation never creates or recreates a Version.
 2. Reservation returns 202 with T and the Build UUID after storing the Draft. The upload
@@ -618,6 +619,28 @@ Content-Type: application/json
    declared runtime injection, and disables service-account-token
    automount. It never enters claim, user-delivery, CSI, quota-projection,
    or recycle flows. It is never a user Sandbox list entry.
+
+### Private images
+
+Pass the names of existing Secrets in the template namespace when reserving
+the Build with `POST /v3/templates`. For example, a Python SDK caller can use
+`api_headers={"x-e2b-kruise-image-pull-secrets": "platform, team-registry"}`
+on `Template.build`. For a [complete example](./20261231-sandboxset-template-tracking-and-warm-pools.md#e2b-sdk),
+including older SDKs, see the warm pool proposal. Send one comma-separated
+header. The API trims spaces around each name and returns `400` for empty names,
+invalid Kubernetes names or cross-namespace references such as `other/registry`.
+
+The controller can create the Build Sandbox before submission, so the Draft
+already needs `spec.template.spec.imagePullSecrets`. Submission can omit the
+header or repeat the same names in order. A different list returns `409`.
+The Build Sandbox, cold starts, Checkpoint restores and warm Sandboxes use
+the selected Version's references. ImagePullJob does not receive them.
+
+With no header, normal ServiceAccount defaults apply. An explicit list
+replaces those defaults, so include any Secrets needed for the placeholder
+and runtime images. Manager neither reads Secret contents nor checks registry
+access. In shared namespaces, use admission policy to restrict which Secrets
+workloads may reference.
 
 ### COPY Upload
 
@@ -688,9 +711,9 @@ Content-Type: application/json
 
 | Input or instruction | Behavior |
 | --- | --- |
-| fromImage | Required and nonempty as a valid image reference. The caller's tag or digest is preserved without registry access. Only public, unauthenticated references are supported in this period. The business image must keep running. |
+| fromImage | Required and nonempty as a valid image reference. The caller's tag or digest is preserved without registry access. Private images can use [pull Secrets supplied at reservation](#private-images). The business image must keep running. |
 | fromTemplate | Planned future work. Requests are rejected until it is implemented. |
-| fromImageRegistry | Unsupported. Private registries are not addressed through the submit request; the deferred extension path is `imagePullSecrets` on the Version Pod template. |
+| fromImageRegistry | Unsupported. Supply Secret names at reservation. |
 | WORKDIR | Sets the working directory for subsequent steps. The path must be absolute. |
 | USER | Updates the execution user cursor. |
 | ENV | Updates the environment cursor. Expansion counts against the total recipe budget. |
@@ -1036,7 +1059,11 @@ by its published name and verifies ownership, ID and successful completion
 before restoring it. If deletion races with creation after these checks,
 the in-flight request may still deliver its Sandbox.
 
-To prewarm a static Build, set `SandboxSet.spec.templateRef.name` to
+To follow a template name or tag, use [automatic warm pools](./20261231-sandboxset-template-tracking-and-warm-pools.md#two-ways-to-create-a-pool).
+A pool following `python:prod` serves that tag only. A pinned `name:buildID`
+request skips pools that follow a name or tag.
+
+To prewarm a fixed static Build, set `SandboxSet.spec.templateRef.name` to
 `st-<buildID>` in the same namespace. Match the Build's startup mode,
 runtimes, storage, probes, pause policy and lifecycle. The pool's own
 settings apply. The pool controller records `agents.kruise.io/template-name`
@@ -1100,8 +1127,10 @@ name is a batch of per-Version cleanups over a snapshot of the group.
    untouched. If deletion wins, the deletion timestamp prevents reuse.
    Only the target Version and its children are cleaned; sibling
    Versions are retained.
-3. DELETE T selects the existing Version UID set from the informer and
-   requests foreground deletion of each selected UID directly. Concurrent
+3. DELETE T selects the Version and managed pool UIDs from the informer.
+   Manager requests pool deletion first so a failed cleanup can be retried
+   while the Versions are still discoverable. It then requests foreground
+   deletion of each selected Version. Concurrent
    status or annotation updates do not invalidate the request. A same-name
    replacement is protected by the UID precondition. There is no reverse-reference scan,
    pre-delete annotation, or deletion rollback. Delivered Sandboxes and
@@ -1135,7 +1164,7 @@ name is a batch of per-Version cleanups over a snapshot of the group.
    recorded execution identity prevents a Build from silently recreating
    its upload Sandbox. No separate upload-revocation callback exists.
 
-What DELETE T covers: only the selected Version UIDs, including Draft and
+DELETE T covers the selected managed pools and Versions, including Draft and
 Building Versions. A confirmed deletion interrupts their execution without
 replay. New same-name Builds reserved after the selection remain usable.
 Repeated deletion is idempotent. If an individual delete fails after
@@ -1144,7 +1173,7 @@ undeleted Versions remain eligible for a later deletion request. A new
 request selects the current UIDs under the same name, including any Builds
 reserved since the previous request. The API has no per-Build delete
 operation or group-wide deletion lock.
-Existing SandboxSet and ordinary Checkpoint deletion behavior is unchanged.
+Manual SandboxSets and ordinary Checkpoints keep their existing deletion behavior.
 
 ## Security and Deployment
 
@@ -1228,6 +1257,9 @@ images are approved before the actual-environment run.
 ### Identity and reservation
 
 - T and B shape; envelope defaults and bounds.
+- Verify multiple pull Secrets on the Draft, Build Sandbox, warm and cold
+  delivery, and Checkpoint restore. Reject invalid names at reservation and
+  changes to the ordered list at submission.
 - Namespace and name conflicts, both directions.
 - Concurrent independent Versions under the same namespace and label.
 - Supersession reclaims strictly older Drafts and their owned Sandboxes.

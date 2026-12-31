@@ -18,6 +18,7 @@ package sandbox_manager
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"slices"
 	"sort"
@@ -80,7 +81,16 @@ func (m *SandboxManager) SubmitTemplateBuild(ctx context.Context, opts infra.Sub
 	if _, err := reference.ParseNormalizedNamed(opts.Image); err != nil {
 		return managererrors.WrapError(managererrors.ErrorBadRequest, err, "template build image %q is invalid", opts.Image)
 	}
-	return provider.SubmitTemplateBuild(ctx, opts)
+	if err := provider.SubmitTemplateBuild(ctx, opts); err != nil {
+		return err
+	}
+	// Retrying the same accepted submission also retries pool creation.
+	if size := opts.OpenKruise.WarmPoolSize; size != nil {
+		if err := provider.EnsureTemplatePool(ctx, opts.Namespace, opts.Name, opts.OpenKruise.WarmPoolTag, *size); err != nil {
+			return fmt.Errorf("%w: %w", managererrors.ErrTemplatePoolProvisioning, err)
+		}
+	}
+	return nil
 }
 
 // PrepareTemplateUpload initializes the active Draft and returns its published
@@ -208,6 +218,14 @@ func (m *SandboxManager) DeleteCatalogTemplate(ctx context.Context, poolNamespac
 	}
 	if conflict, err := m.checkTemplateNameConflict(ctx, poolNamespace, name); err != nil {
 		return conflict, err
+	}
+	pools, err := provider.ListTemplatePools(ctx, namespace, name, nil)
+	if err != nil {
+		return true, err
+	}
+	// Keep the Versions discoverable if pool cleanup needs a retry.
+	if err := provider.DeleteTemplatePools(ctx, namespace, pools); err != nil {
+		return true, err
 	}
 	sort.Slice(selected, func(a, b int) bool { return selected[a].BuildID < selected[b].BuildID })
 	for processed, build := range selected {

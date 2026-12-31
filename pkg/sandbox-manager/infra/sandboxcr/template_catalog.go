@@ -20,7 +20,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -29,6 +28,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -229,24 +229,7 @@ func (i *Infra) selectReadyTemplateBuild(ctx context.Context, namespace, name, t
 	if err != nil || len(versions) == 0 {
 		return nil, nil, err
 	}
-	var selected *v1alpha1.SandboxTemplate
-	var latest time.Time
-	for index := range versions {
-		version := &versions[index]
-		if _, ready := buildReadiness(version); !ready {
-			continue
-		}
-		at := version.CreationTimestamp.Time
-		if tag != "" {
-			var held bool
-			if at, held = templateTags(ctx, version)[tag]; !held {
-				continue
-			}
-		}
-		if selected == nil || templatebuild.IsNewer(at, version.Name, latest, selected.Name) {
-			selected, latest = version, at
-		}
-	}
+	selected := sandboxtemplate.LatestReadyBuild(ctx, versions, tag)
 	if selected == nil {
 		if tag != "" {
 			return nil, nil, managererrors.NewError(managererrors.ErrorNotFound, "template %s tag %s has no Ready build", name, tag)
@@ -260,7 +243,7 @@ func (i *Infra) selectReadyTemplateBuild(ctx context.Context, namespace, name, t
 		return nil, nil, err
 	}
 	if tag != "" {
-		if _, held := templateTags(ctx, version)[tag]; !held {
+		if _, held := sandboxtemplate.Tags(ctx, version)[tag]; !held {
 			return nil, nil, managererrors.NewError(managererrors.ErrorNotFound, "template %s tag %s changed during selection", name, tag)
 		}
 		return version, nil, nil
@@ -279,34 +262,10 @@ func (i *Infra) readyBuildByID(ctx context.Context, namespace, id string) (*v1al
 	if !sandboxtemplate.IsBuildVersion(version) {
 		return nil, nil
 	}
-	if _, ready := buildReadiness(version); !ready {
+	if _, ready := sandboxtemplate.BuildReadiness(version); !ready {
 		return nil, managererrors.NewError(managererrors.ErrorNotFound, "template build %s is not Ready", id)
 	}
 	return version, nil
-}
-
-// buildReadiness keeps progress separate from the eligibility of the published artifacts.
-func buildReadiness(version *v1alpha1.SandboxTemplate) (templatebuild.State, bool) {
-	phase := version.Status.Phase
-	switch {
-	case version.Status.ObservedGeneration != version.Generation:
-		return templatebuild.Pending, false
-	case phase == v1alpha1.SandboxTemplatePhaseFailed:
-		return templatebuild.Failed, false
-	case phase == "" || phase == v1alpha1.SandboxTemplatePhasePending || !sandboxtemplate.IsSubmitted(version):
-		return templatebuild.Pending, false
-	case phase != v1alpha1.SandboxTemplatePhaseReady:
-		return templatebuild.Running, false
-	case version.DeletionTimestamp != nil:
-		return templatebuild.Ready, false
-	}
-	artifacts := version.Status.Artifacts
-	if len(artifacts) == 0 {
-		// Captured definitions must not cold-start from their pre-provisioning image.
-		cp, opts := version.Spec.Checkpoint, version.Spec.BuildOptions
-		return templatebuild.Ready, (cp == nil || !cp.Enable) && (opts == nil || len(opts.Steps) == 0)
-	}
-	return templatebuild.Ready, len(artifacts) == 1 && artifacts[0].Type == v1alpha1.SandboxTemplateArtifactCheckpoint && artifacts[0].Value != ""
 }
 
 // buildRef pins the native Version and its published capture for one creation.
@@ -333,12 +292,12 @@ func toTemplateBuild(ctx context.Context, version *v1alpha1.SandboxTemplate) inf
 		Namespace: version.Namespace,
 		Name:      version.Labels[v1alpha1.LabelTemplateName],
 		BuildID:   templateBuildID(version),
-		Tags:      templateTags(ctx, version),
+		Tags:      sandboxtemplate.Tags(ctx, version),
 		UID:       string(version.UID),
 		Deleting:  version.DeletionTimestamp != nil,
 		CreatedAt: version.CreationTimestamp.Time,
 	}
-	build.State, build.Deliverable = buildReadiness(version)
+	build.State, build.Deliverable = sandboxtemplate.BuildReadiness(version)
 	build.Resources = podresource.ResourceUnits(version.Spec.Template)
 	if version.Status.ObservedGeneration != version.Generation {
 		return build
@@ -370,7 +329,7 @@ func getPinnedReadyBuild(ctx context.Context, c client.Client, build *buildRef) 
 	if err := c.Get(ctx, client.ObjectKey{Namespace: build.Namespace, Name: buildVersionPrefix + build.BuildID}, version); err != nil {
 		return nil, templateError(err, "get template build %s", build.BuildID)
 	}
-	if _, ready := buildReadiness(version); !ready {
+	if _, ready := sandboxtemplate.BuildReadiness(version); !ready {
 		return nil, managererrors.NewError(managererrors.ErrorNotFound, "template %s build %s is no longer Ready", build.Name, build.BuildID)
 	}
 	if toBuildRef(version) != *build {
@@ -439,23 +398,6 @@ func tagChangeLogger(ctx context.Context, namespace, name string, tags []string)
 		log = log.WithValues("tag", logs.SanitizeValue(tags[0]))
 	}
 	return log
-}
-
-// templateTags parses the tag annotation of a Build Version. A missing or
-// malformed annotation reads as no tags; only Manager-side paths write it.
-func templateTags(ctx context.Context, v *v1alpha1.SandboxTemplate) map[string]time.Time {
-	raw := v.Annotations[sandboxtemplate.TemplateTagsAnnotation]
-	if raw == "" {
-		return nil
-	}
-	var tags map[string]time.Time
-	if err := json.Unmarshal([]byte(raw), &tags); err != nil {
-		// A parse error can include the annotation value.
-		klog.FromContext(ctx).V(logs.DebugLogLevel).Info("ignoring malformed template tag annotation",
-			"namespace", v.Namespace, "template", v.Labels[v1alpha1.LabelTemplateName], "buildID", templateBuildID(v), "errorType", fmt.Sprintf("%T", err))
-		return nil
-	}
-	return tags
 }
 
 // setTemplateTags writes a caller-owned Version. Tags assigned together share a timestamp.
@@ -534,7 +476,7 @@ func (i *Infra) updateBuildTags(ctx context.Context, initial *v1alpha1.SandboxTe
 				return managererrors.NewError(managererrors.ErrorNotFound, "template build %s no longer exists", initial.Name)
 			}
 		}
-		held := templateTags(ctx, v)
+		held := sandboxtemplate.Tags(ctx, v)
 		before := len(held)
 		for _, tag := range remove {
 			delete(held, tag)
@@ -557,4 +499,75 @@ func (i *Infra) updateBuildTags(ctx context.Context, initial *v1alpha1.SandboxTe
 		return false, templateError(err, "update tags on template build %s", templateBuildID(initial))
 	}
 	return changed, nil
+}
+
+// EnsureTemplatePool only sets capacity at creation. Autoscalers own later changes.
+func (i *Infra) EnsureTemplatePool(ctx context.Context, namespace, name, tag string, size int32) error {
+	ref := sandboxtemplate.FormatPoolRef(name, tag)
+	key := client.ObjectKey{Namespace: namespace, Name: sandboxtemplate.ManagedPoolName(ref)}
+	var set v1alpha1.SandboxSet
+	c := i.Cache.GetClient()
+	err := c.Get(ctx, key, &set)
+	if err == nil {
+		if sandboxtemplate.ManagedPoolRef(&set) != ref || set.DeletionTimestamp != nil {
+			return managererrors.NewError(managererrors.ErrorConflict, "warm pool for %s conflicts with an existing or terminating pool", ref)
+		}
+		return nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return templateError(err, "look up warm pool for %s", ref)
+	}
+	scope, err := i.templateScopeLabels(namespace, name, "")
+	if err != nil {
+		return err
+	}
+	set.ObjectMeta = metav1.ObjectMeta{
+		Name: key.Name, Namespace: namespace, Labels: sandboxtemplate.ScopeLabels(scope),
+		Annotations: map[string]string{sandboxtemplate.FollowTemplateAnnotation: ref},
+	}
+	set.Labels[sandboxtemplate.ManagedByLabel] = sandboxtemplate.TemplateBuildManager
+	set.Spec.Replicas = size
+	if err := c.Create(ctx, &set); err != nil {
+		return templateError(err, "create warm pool for %s", ref)
+	}
+	klog.FromContext(ctx).Info("created template warm pool", "pool", key, "replicas", size)
+	return nil
+}
+
+// ListTemplatePools snapshots only pools owned by the requested template. A
+// removed tag can still have a pool when retrying an interrupted deletion.
+func (i *Infra) ListTemplatePools(ctx context.Context, namespace, name string, tags []string) ([]infra.TemplatePool, error) {
+	if namespace == "" || name == "" {
+		return nil, managererrors.NewError(managererrors.ErrorBadRequest, "pool cleanup requires a namespace and template name")
+	}
+	var sets v1alpha1.SandboxSetList
+	if err := i.Cache.GetClient().List(ctx, &sets, client.InNamespace(namespace),
+		client.MatchingFields{fieldindex.IndexNameForSandboxSetTemplateRef: fieldindex.FollowTemplatePrefix + name}, client.UnsafeDisableDeepCopy); err != nil {
+		return nil, templateError(err, "list warm pools for %s", name)
+	}
+	var pools []infra.TemplatePool
+	for idx := range sets.Items {
+		set := &sets.Items[idx]
+		ref := sandboxtemplate.ManagedPoolRef(set)
+		if ref == "" || set.DeletionTimestamp != nil {
+			continue
+		}
+		_, tag, _ := strings.Cut(ref, ":")
+		if tags == nil || slices.Contains(tags, tag) {
+			pools = append(pools, infra.TemplatePool{Name: set.Name, UID: string(set.UID)})
+		}
+	}
+	return pools, nil
+}
+
+func (i *Infra) DeleteTemplatePools(ctx context.Context, namespace string, pools []infra.TemplatePool) error {
+	for _, pool := range pools {
+		set := &v1alpha1.SandboxSet{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: pool.Name}}
+		uid := types.UID(pool.UID)
+		if err := i.Cache.GetClient().Delete(ctx, set, client.Preconditions{UID: &uid}); client.IgnoreNotFound(err) != nil {
+			return templateError(err, "delete warm pool %s", pool.Name)
+		}
+		klog.FromContext(ctx).Info("template warm pool deletion accepted", "pool", klog.KObj(set))
+	}
+	return nil
 }

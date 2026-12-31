@@ -17,6 +17,7 @@ limitations under the License.
 package sandboxset
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -46,6 +47,7 @@ import (
 	"github.com/openkruise/agents/pkg/lifecycle/pool"
 	"github.com/openkruise/agents/pkg/sandboxobservation"
 	"github.com/openkruise/agents/pkg/sandboxstate"
+	"github.com/openkruise/agents/pkg/sandboxtemplate"
 	"github.com/openkruise/agents/pkg/utils"
 	"github.com/openkruise/agents/pkg/utils/expectations"
 	utilfeature "github.com/openkruise/agents/pkg/utils/feature"
@@ -135,6 +137,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	recordSandboxSetMetrics(sbs)
 
+	ref, follows := sbs.Annotations[sandboxtemplate.FollowTemplateAnnotation]
+	if follows {
+		if changed, err := r.syncFollowTarget(ctx, sbs, ref); changed || err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	// Preparation
 	result, err := r.initNewStatus(ctx, sbs)
 	if err != nil {
@@ -178,7 +187,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	var allErrors error
 	// Step 1: perform scale
 	start := time.Now()
-	delta := calculateScaleDelta(ctx, sbs, newStatus, blockers)
+	delta := -int(newStatus.Replicas)
+	if !result.suspended {
+		delta = calculateScaleDelta(ctx, sbs, newStatus, blockers)
+	}
 	log.Info("performing scale", "expect", sbs.Spec.Replicas, "actual", newStatus.Replicas,
 		"available", newStatus.AvailableReplicas, "failed", blockers.Failed, "timedOut", blockers.TimedOut,
 		"dirtyCreates", blockers.DirtyCreates, "delta", delta)
@@ -209,7 +221,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	// Step 3: perform rolling update if needed
 	// update groups because status may change after scale
-	if delta == 0 && scaleUpSatisfied && scaleDownSatisfied {
+	if !result.suspended && delta == 0 && scaleUpSatisfied && scaleDownSatisfied {
 		updateGroups := buildUpdateGroups(groups, newStatus.UpdateRevision, legacyRevision)
 		if updateGroups == nil {
 			log.Info("skip rolling update: scale expectations not satisfied, waiting for pending operations")
@@ -282,7 +294,7 @@ func (r *Reconciler) scaleDown(ctx context.Context, count int, sbs *agentsv1alph
 	candidates = append(candidates, groups.Available...)
 	var oldCandidates, updatedCandidates []*agentsv1alpha1.Sandbox
 	for _, sbx := range candidates {
-		if isRevisionUpdated(sbx.Labels[agentsv1alpha1.LabelTemplateHash], updateRevision, legacyRevision) {
+		if groups.matchesRevision(sbx, updateRevision, legacyRevision) {
 			updatedCandidates = append(updatedCandidates, sbx)
 		} else {
 			oldCandidates = append(oldCandidates, sbx)
@@ -514,7 +526,10 @@ func (r *Reconciler) groupAllSandboxes(ctx context.Context, sbs *agentsv1alpha1.
 	); err != nil {
 		return GroupedSandboxes{}, err
 	}
-	groups := GroupedSandboxes{}
+	groups := GroupedSandboxes{
+		followName:  sandboxtemplate.FollowName(sbs),
+		startupMode: cmp.Or(sbs.Spec.StartupMode, agentsv1alpha1.StartupModeImmediate),
+	}
 	controllerKey := GetControllerKey(sbs)
 	observed := make(map[string]struct{}, len(sandboxList.Items))
 	for i := range sandboxList.Items {
@@ -582,26 +597,29 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&agentsv1alpha1.SandboxTemplate{},
 			handler.EnqueueRequestForOwner(mgr.GetScheme(), mgr.GetRESTMapper(),
 				&agentsv1alpha1.SandboxSet{}, handler.OnlyControllerOwner())).
-		// User-managed SandboxTemplates have no owner reference, so map them
-		// to the SandboxSets that reference them through spec.templateRef.
+		// References and followers do not require an owner relationship.
 		Watches(&agentsv1alpha1.SandboxTemplate{},
 			handler.EnqueueRequestsFromMapFunc(r.sandboxTemplateToSandboxSets)).
 		Complete(r)
 }
 
-// sandboxTemplateToSandboxSets maps a SandboxTemplate change to the SandboxSets
-// in the same namespace that reference it through spec.templateRef.
+// Enqueue fixed references and all pools following the changed Build's template.
 func (r *Reconciler) sandboxTemplateToSandboxSets(ctx context.Context, obj client.Object) []reconcile.Request {
-	sbsList := &agentsv1alpha1.SandboxSetList{}
-	if err := r.List(ctx, sbsList, client.InNamespace(obj.GetNamespace()),
-		client.MatchingFields{fieldindex.IndexNameForSandboxSetTemplateRef: obj.GetName()}); err != nil {
-		klog.FromContext(ctx).Error(err, "Failed to list SandboxSets for SandboxTemplate",
-			"sandboxtemplate", klog.KObj(obj))
-		return nil
+	keys := []string{obj.GetName()}
+	if name := obj.GetLabels()[agentsv1alpha1.LabelTemplateName]; name != "" {
+		keys = append(keys, fieldindex.FollowTemplatePrefix+name)
 	}
-	requests := make([]reconcile.Request, 0, len(sbsList.Items))
-	for i := range sbsList.Items {
-		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&sbsList.Items[i])})
+	var requests []reconcile.Request
+	for _, key := range keys {
+		var sets agentsv1alpha1.SandboxSetList
+		if err := r.List(ctx, &sets, client.InNamespace(obj.GetNamespace()),
+			client.MatchingFields{fieldindex.IndexNameForSandboxSetTemplateRef: key}); err != nil {
+			logf.FromContext(ctx).Error(err, "Failed to list SandboxSets for SandboxTemplate", "sandboxtemplate", klog.KObj(obj))
+			continue
+		}
+		for i := range sets.Items {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&sets.Items[i])})
+		}
 	}
 	return requests
 }

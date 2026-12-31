@@ -45,7 +45,9 @@ import (
 	"github.com/openkruise/agents/pkg/lifecycle/pool"
 	"github.com/openkruise/agents/pkg/sandbox-manager/config"
 	managererrors "github.com/openkruise/agents/pkg/sandbox-manager/errors"
+	"github.com/openkruise/agents/pkg/sandbox-manager/infra"
 	crroute "github.com/openkruise/agents/pkg/sandboxroute/projection"
+	"github.com/openkruise/agents/pkg/sandboxtemplate"
 	"github.com/openkruise/agents/pkg/servers/e2b/adapters"
 	"github.com/openkruise/agents/pkg/servers/e2b/models"
 	"github.com/openkruise/agents/pkg/servers/web"
@@ -83,11 +85,17 @@ func TestTemplateBuildValidation(t *testing.T) {
 			acceleration, invalid bool
 		}{
 			{name: "empty"},
+			{name: "negative size", headers: http.Header{models.ExtensionHeaderWarmPoolSize: {"-1"}}, invalid: true},
+			{name: "overflow", headers: http.Header{models.ExtensionHeaderWarmPoolSize: {"2147483648"}}, invalid: true},
+			{name: "tag without size", headers: http.Header{models.ExtensionHeaderWarmPoolTag: {"default"}}, invalid: true},
+			{name: "UUID tag", headers: http.Header{models.ExtensionHeaderWarmPoolSize: {"1"}, models.ExtensionHeaderWarmPoolTag: {testutils.TemplateBuildID(7)}}, invalid: true},
 			{name: "ordinary ignored", headers: http.Header{"Content-Type": {"application/json"}}},
 			{name: "runtime", headers: http.Header{"X-E2b-Kruise-Runtime": {"custom.example"}}, runtimes: []string{"custom.example"}},
 			{name: "acceleration true", headers: http.Header{"X-E2b-Kruise-Artifacts-Acceleration": {"true"}}, acceleration: true},
 			{name: "acceleration false", headers: http.Header{"X-E2b-Kruise-Artifacts-Acceleration": {"false"}}},
 			{name: "duplicate acceleration", headers: http.Header{"X-E2b-Kruise-Artifacts-Acceleration": {"true", "false"}}, invalid: true},
+			{name: "secret in another namespace", headers: http.Header{"X-E2b-Kruise-Image-Pull-Secrets": {"other/registry"}}, invalid: true},
+			{name: "empty secret name", headers: http.Header{"X-E2b-Kruise-Image-Pull-Secrets": {"one, ,two"}}, invalid: true},
 			{name: "runtime invalid", headers: http.Header{"X-E2b-Kruise-Runtime": {"INVALID"}}, invalid: true},
 			{name: "boolean invalid", headers: http.Header{"X-E2b-Kruise-Artifacts-Acceleration": {"1"}}, invalid: true},
 			{name: "unsupported", headers: http.Header{"X-E2b-Kruise-Unknown": {"1"}}, invalid: true},
@@ -97,13 +105,13 @@ func TestTemplateBuildValidation(t *testing.T) {
 			t.Run(tt.name, func(t *testing.T) {
 				r := httptest.NewRequest(http.MethodPost, "/", nil)
 				r.Header = tt.headers
-				rt, acc, err := templateBuildHeaders(r)
+				opts, err := templateBuildHeaders(r)
 				if tt.invalid {
 					assertTemplateError(t, err, 400)
 				} else {
 					require.Nil(t, err)
-					assert.Equal(t, tt.acceleration, acc)
-					assert.Equal(t, tt.runtimes, rt)
+					assert.Equal(t, tt.acceleration, opts.AccelerateArtifacts)
+					assert.Equal(t, tt.runtimes, opts.Runtimes)
 				}
 			})
 		}
@@ -191,6 +199,11 @@ func TestTemplateBuildHandlerRejections(t *testing.T) {
 	r := NewRequest(t, nil, nil, path, adminTestUser())
 	r.Header.Set("X-E2b-Kruise-Unknown", "true")
 	checkHeaders(r, http.StatusBadRequest, "header x-e2b-kruise-unknown is not supported")
+	r = NewRequest(t, nil, map[string]any{"fromImage": "busybox:1", "steps": []map[string]any{{"type": "RUN", "args": []string{"true"}}}}, path, adminTestUser())
+	r.Header.Set(models.ExtensionHeaderWarmPoolSize, "1")
+	_, captureErr := sc.SubmitTemplate(r)
+	assertTemplateError(t, captureErr, 400)
+	assert.Contains(t, captureErr.Message, "static")
 	for _, tt := range []struct {
 		name string
 		body map[string]any
@@ -320,10 +333,93 @@ func TestTemplateBuildRoutesAndLifecycle(t *testing.T) {
 	}
 }
 
+func TestTemplateManagedPools(t *testing.T) {
+	sc, c := setupTemplateAPI(t)
+	ctx := t.Context()
+	const ns = "sandbox-system"
+	r := NewRequest(t, nil, map[string]any{"name": "app", "tags": []string{"prod", "dev"}}, nil, adminTestUser())
+	r.Header.Set(models.ExtensionHeaderWarmPoolSize, "2")
+	r.Header.Set(models.ExtensionHeaderWarmPoolTag, " PROD ")
+	r.Header.Set("X-E2b-Kruise-Image-Pull-Secrets", "platform, team.registry")
+	resp, e := sc.ReserveTemplate(r)
+	require.Nil(t, e)
+	path := map[string]string{"templateID": "app", "buildID": resp.Body.BuildID}
+	r = NewRequest(t, nil, map[string]any{"fromImage": "busybox:1.37"}, path, adminTestUser())
+	r.Header.Set("X-E2b-Kruise-Image-Pull-Secrets", "team.registry,platform")
+	_, e = sc.SubmitTemplate(r)
+	assertTemplateError(t, e, 409)
+
+	submit := func(tag, size string) *web.ApiError {
+		t.Helper()
+		req := NewRequest(t, nil, map[string]any{"fromImage": "busybox:1.37"}, path, adminTestUser())
+		req.Header.Set(models.ExtensionHeaderWarmPoolSize, size)
+		req.Header.Set(models.ExtensionHeaderWarmPoolTag, tag)
+		_, e := sc.SubmitTemplate(req)
+		return e
+	}
+	key := client.ObjectKey{Namespace: ns, Name: sandboxtemplate.ManagedPoolName("app:prod")}
+	conflict := &v1alpha1.SandboxSet{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: ns}}
+	require.NoError(t, c.Create(ctx, conflict), "reservation must not create a pool")
+	e = submit(" PROD ", "2")
+	assertTemplateError(t, e, 409)
+	require.Contains(t, e.Message, resp.Body.BuildID)
+	require.NoError(t, c.Delete(ctx, conflict))
+	require.Nil(t, submit(" PROD ", "2"))
+	var set v1alpha1.SandboxSet
+	require.NoError(t, c.Get(ctx, key, &set))
+	require.Equal(t, "app:prod", set.Annotations[sandboxtemplate.FollowTemplateAnnotation])
+	require.EqualValues(t, 2, set.Spec.Replicas)
+	assert.Nil(t, set.Spec.TemplateRef)
+	set.Spec.Replicas = 0
+	require.NoError(t, c.Update(ctx, &set))
+	require.Nil(t, submit("prod", "8"))
+	require.NoError(t, c.Get(ctx, key, &set))
+	assert.Zero(t, set.Spec.Replicas)
+
+	set.Finalizers = []string{"test/retain"}
+	require.NoError(t, c.Update(ctx, &set))
+	require.NoError(t, c.Delete(ctx, &set))
+	assertTemplateError(t, submit("prod", "1"), 409)
+	require.NoError(t, c.Get(ctx, key, &set))
+	set.Finalizers = nil
+	require.NoError(t, c.Update(ctx, &set))
+	for _, tag := range []string{"prod", "dev", "default"} {
+		require.Nil(t, submit(tag, "0"))
+	}
+	// A formatting-only edit must preserve ownership, visibility and cleanup.
+	require.NoError(t, c.Get(ctx, key, &set))
+	set.Annotations[sandboxtemplate.FollowTemplateAnnotation] = " App : PROD "
+	require.NoError(t, c.Update(ctx, &set))
+	require.Nil(t, submit("prod", "2"))
+	manual := &v1alpha1.SandboxSet{ObjectMeta: metav1.ObjectMeta{Name: "manual", Namespace: ns, Annotations: set.Annotations}}
+	require.NoError(t, c.Create(ctx, manual))
+	pools, err := sc.manager.ListTemplates(ctx, ns)
+	require.NoError(t, err)
+	require.Len(t, pools, 1)
+	assert.Equal(t, manual.Name, pools[0].Name)
+	found, err := sc.manager.HasTemplate(ctx, infra.HasTemplateOptions{Namespace: ns, Name: key.Name, NoWait: true})
+	require.NoError(t, err)
+	require.False(t, found)
+	for range 2 {
+		_, e = sc.RemoveTemplateTags(NewRequest(t, nil, map[string]any{"name": "app", "tags": []string{"prod", "dev"}}, nil, adminTestUser()))
+		require.Nil(t, e)
+	}
+	list := &v1alpha1.SandboxSetList{}
+	require.NoError(t, c.List(ctx, list, client.InNamespace(ns), client.MatchingLabels{sandboxtemplate.ManagedByLabel: sandboxtemplate.TemplateBuildManager}))
+	require.Len(t, list.Items, 1)
+	assert.Equal(t, "app", list.Items[0].Annotations[sandboxtemplate.FollowTemplateAnnotation])
+	_, e = sc.DeleteTemplate(NewRequest(t, nil, nil, path, adminTestUser()))
+	require.Nil(t, e)
+	require.NoError(t, c.List(ctx, list, client.InNamespace(ns), client.MatchingLabels{sandboxtemplate.ManagedByLabel: sandboxtemplate.TemplateBuildManager}))
+	assert.Empty(t, list.Items)
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(manual), manual))
+}
+
 func TestTemplateBuildCustomResourcesAndRecipe(t *testing.T) {
 	sc, c := setupTemplateAPI(t)
 	r := NewRequest(t, nil, map[string]any{"name": "custom", "cpuCount": 2, "memoryMB": 2048}, nil, adminTestUser())
 	r.Header.Set("X-E2b-Kruise-Runtime", "custom-runtime")
+	r.Header.Set("X-E2b-Kruise-Image-Pull-Secrets", "platform, team.registry")
 	resp, e := sc.ReserveTemplate(r)
 	require.Nil(t, e)
 	require.Equal(t, 202, resp.Code)
@@ -331,17 +427,21 @@ func TestTemplateBuildCustomResourcesAndRecipe(t *testing.T) {
 	key := client.ObjectKey{Namespace: "sandbox-system", Name: "st-" + id}
 	v := &v1alpha1.SandboxTemplate{}
 	require.NoError(t, c.Get(t.Context(), key, v))
+	secrets := []corev1.LocalObjectReference{{Name: "platform"}, {Name: "team.registry"}}
+	assert.Equal(t, secrets, v.Spec.Template.Spec.ImagePullSecrets)
 	assert.Equal(t, int64(2), v.Spec.Template.Spec.Containers[0].Resources.Limits.Cpu().Value())
 	assert.Equal(t, int64(2048*1024*1024), v.Spec.Template.Spec.Containers[0].Resources.Limits.Memory().Value())
 	assert.Equal(t, []v1alpha1.RuntimeConfig{{Name: "agent-runtime"}, {Name: "custom-runtime"}}, v.Spec.Runtimes)
 	r = NewRequest(t, nil, map[string]any{"fromImage": "busybox:1.37", "steps": []map[string]any{{"type": "RUN", "args": []string{"touch /built"}}}}, map[string]string{"templateID": "custom", "buildID": id}, adminTestUser())
 	r.Header.Set("X-E2b-Kruise-Artifacts-Acceleration", "true")
 	r.Header.Set("X-E2b-Kruise-Runtime", "custom-runtime")
+	r.Header.Set("X-E2b-Kruise-Image-Pull-Secrets", "platform,team.registry")
 	submitted, e := sc.SubmitTemplate(r)
 	require.Nil(t, e)
 	assert.Equal(t, 202, submitted.Code)
 	assert.True(t, submitted.EmptyBody)
 	require.NoError(t, c.Get(t.Context(), key, v))
+	assert.Equal(t, secrets, v.Spec.Template.Spec.ImagePullSecrets)
 	require.NotNil(t, v.Spec.BuildOptions)
 	require.NotNil(t, v.Spec.ArtifactsAcceleration)
 	assert.True(t, v.Spec.ArtifactsAcceleration.Enable)
@@ -390,7 +490,7 @@ func TestTemplateBuildAPIError(t *testing.T) {
 	assert.Equal(t, "st-example", fields["buildID"])
 }
 
-func createWarmBuildSandbox(t *testing.T, c client.Client, version *v1alpha1.SandboxTemplate, scenario string) *v1alpha1.Sandbox {
+func createWarmBuildSandbox(t *testing.T, c client.Client, version *v1alpha1.SandboxTemplate, scenario, follow string) *v1alpha1.Sandbox {
 	t.Helper()
 	ctx := t.Context()
 	ref := version.DeepCopy()
@@ -411,6 +511,8 @@ func createWarmBuildSandbox(t *testing.T, c client.Client, version *v1alpha1.San
 		ref.Labels[v1alpha1.LabelTemplateName] = "other"
 	case "runtime":
 		ref.Spec.Runtimes = nil
+	case "pull-secrets":
+		ref.Spec.Template.Spec.ImagePullSecrets = nil
 	case "deferred":
 		ref.Spec.StartupMode = v1alpha1.StartupModeDeferred
 	case "immediate":
@@ -422,6 +524,9 @@ func createWarmBuildSandbox(t *testing.T, c client.Client, version *v1alpha1.San
 			Replicas: 1, TemplateRef: &v1alpha1.SandboxTemplateRef{Name: ref.Name},
 			Runtimes: ref.Spec.Runtimes, StartupMode: ref.Spec.StartupMode,
 		},
+	}
+	if follow != "" {
+		set.Annotations = map[string]string{sandboxtemplate.FollowTemplateAnnotation: follow}
 	}
 	warm := pool.NewSandboxFromSandboxSet(set, ref)
 	revision, err := pool.RevisionHash(&ref.Spec)
@@ -468,12 +573,19 @@ func TestTemplateBuildCreateDispatch(t *testing.T) {
 	runtimeURL, snapshotInit := testutils.NewInitRecorder(t, nil)
 	pinned, uuidName := testutils.TemplateBuildID(7), testutils.TemplateBuildID(8)
 	tests := []struct {
-		name, ref, group, warm, wantVersion string
-		captured, pending, withPool, skip   bool
-		mode                                v1alpha1.StartupMode
-		wantHot                             bool
+		name, ref, group, warm, follow, wantVersion string
+		captured, pending, withPool, skip           bool
+		mode                                        v1alpha1.StartupMode
+		wantHot                                     bool
 	}{
 		{name: "static latest", ref: "app"},
+		{name: "claim manual follower by pool name", ref: "warm-app", warm: "ready", follow: "app:prod", wantHot: true},
+		{name: "follow prod", ref: " APP : PrOd ", warm: "ready", follow: "app:prod", wantHot: true},
+		{name: "changed pull secrets skip old stock", ref: "app:prod", warm: "pull-secrets", follow: "app:prod"},
+		{name: "dev cannot use prod on same Build", ref: "app:dev", warm: "ready", follow: "app:prod"},
+		{name: "default cannot use prod", ref: "app", warm: "ready", follow: "app:prod"},
+		{name: "bare name can use default", ref: "app", warm: "ready", follow: "app:default", wantHot: true},
+		{name: "pinned cannot use default", ref: "app:" + pinned, warm: "ready", follow: "app"},
 		{name: "static pinned", ref: "app:" + pinned},
 		{name: "UUID name matches another Build ID", ref: uuidName, group: uuidName},
 		{name: "pinned under UUID name", ref: uuidName + ":" + pinned, group: uuidName},
@@ -533,11 +645,15 @@ func TestTemplateBuildCreateDispatch(t *testing.T) {
 				newCatalogFixture(t, c, "sandbox-system", "other", uuidName, v1alpha1.SandboxTemplatePhaseReady, 200, nil)
 			}
 			v := newCatalogFixture(t, c, "sandbox-system", group, pinned, v1alpha1.SandboxTemplatePhaseReady, 100, func(v *v1alpha1.SandboxTemplate) {
+				if tt.follow != "" {
+					withTagAnnotation(`{"prod":"2026-12-08T10:00:00Z","dev":"2026-12-08T10:00:00Z"}`)(v)
+				}
 				v.Labels["scope"] = "manager"
 				v.Spec.Backend = v1alpha1.SandboxTemplateBackendKubernetes
 				v.Spec.StartupMode = cmp.Or(tt.mode, v1alpha1.StartupModeImmediate)
 				v.Spec.Template.Labels = map[string]string{"app": "python", "scope": "pod"}
 				v.Spec.Template.Annotations = map[string]string{"source": "recipe"}
+				v.Spec.Template.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "platform"}, {Name: "team.registry"}}
 				v.Spec.Runtimes = []v1alpha1.RuntimeConfig{{Name: "agent-runtime"}}
 				if tt.pending {
 					v.Status.Phase = v1alpha1.SandboxTemplatePhasePending
@@ -556,7 +672,7 @@ func TestTemplateBuildCreateDispatch(t *testing.T) {
 			}
 			var warm *v1alpha1.Sandbox
 			if tt.warm != "" {
-				warm = createWarmBuildSandbox(t, getTestCRClient(sc), v, tt.warm)
+				warm = createWarmBuildSandbox(t, getTestCRClient(sc), v, tt.warm, tt.follow)
 			}
 			metadata := map[string]string{"project": "test", models.E2BLabelPrefix + "team": "dev"}
 			if tt.skip {
@@ -575,12 +691,17 @@ func TestTemplateBuildCreateDispatch(t *testing.T) {
 			}
 			require.Nil(t, e)
 			require.Equal(t, 201, resp.Code)
-			assert.Equal(t, group, resp.Body.TemplateID)
+			wantTemplate := group
+			if warm != nil && tt.ref == warm.Labels[v1alpha1.LabelSandboxPool] {
+				wantTemplate = v.Name
+			}
+			assert.Equal(t, wantTemplate, resp.Body.TemplateID)
 			stored := GetSandbox(t, resp.Body.SandboxID, c)
 			assert.Equal(t, "sandbox-system", stored.Namespace)
-			assert.Equal(t, group, stored.Labels[v1alpha1.LabelSandboxTemplate])
+			assert.Equal(t, wantTemplate, stored.Labels[v1alpha1.LabelSandboxTemplate])
 			assert.Equal(t, v1alpha1.False, stored.Labels[v1alpha1.LabelAllowInternetAccess])
 			assert.Equal(t, v.Spec.StartupMode, stored.Spec.StartupMode)
+			assert.Equal(t, v.Spec.Template.Spec.ImagePullSecrets, stored.Spec.Template.Spec.ImagePullSecrets)
 			assert.Equal(t, "manager", stored.Labels["scope"])
 			assert.Equal(t, "python", stored.Labels["app"])
 			assert.Equal(t, "recipe", stored.Annotations["source"])

@@ -54,6 +54,7 @@ import (
 	"github.com/openkruise/agents/pkg/sandboxresource"
 	"github.com/openkruise/agents/pkg/sandboxresource/podresource"
 	"github.com/openkruise/agents/pkg/sandboxstate"
+	"github.com/openkruise/agents/pkg/sandboxtemplate"
 	"github.com/openkruise/agents/pkg/tracing"
 	"github.com/openkruise/agents/pkg/utils"
 	"github.com/openkruise/agents/pkg/utils/expectations"
@@ -676,7 +677,7 @@ func listClaimCandidates(ctx context.Context, opts Options, cache infracache.Pro
 	if pin != nil {
 		indexed := len(objects)
 		if err == nil {
-			objects, err = pool.CandidatesForBuild(ctx, cache.GetClient(), objects, pin.Version, pin.Revision)
+			objects, err = pool.CandidatesForBuild(ctx, cache.GetClient(), objects, pin.Version, pin.Revision, opts.Template)
 		}
 		if err != nil {
 			return nil, "", WrapError(CodeUnavailable, err, "list warm sandboxes for version %s: %v", pin.Version.Name, err)
@@ -692,6 +693,9 @@ func listClaimCandidates(ctx context.Context, opts Options, cache infracache.Pro
 	sbs, err := cache.PickSandboxSet(ctx, infracache.PickSandboxSetOptions{Namespace: opts.Namespace, Name: opts.Template, NoWait: true})
 	if err != nil || sbs == nil {
 		return objects, "", nil
+	}
+	if sandboxtemplate.WaitingForBuild(sbs) {
+		return nil, "", NoAvailableError(opts.Template, "pool is waiting for a static Build")
 	}
 	return objects, sbs.Status.UpdateRevision, nil
 }
@@ -1064,6 +1068,9 @@ func materializeColdStart(ctx context.Context, opts Options, cache infracache.Pr
 	sbs, err := cache.PickSandboxSet(ctx, infracache.PickSandboxSetOptions{Namespace: opts.Namespace, Name: opts.Template})
 	if err != nil {
 		return nil, NoAvailableError(opts.Template, "cannot create new sandbox: "+err.Error())
+	}
+	if sandboxtemplate.WaitingForBuild(sbs) {
+		return nil, NoAvailableError(opts.Template, "pool is waiting for a static Build")
 	}
 	var refTemplate *v1alpha1.SandboxTemplate
 	if sbs.Spec.Template == nil && sbs.Spec.TemplateRef != nil {

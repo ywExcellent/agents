@@ -232,6 +232,10 @@ type TemplateBuildProvider interface {
 	CreateTemplateBuild(ctx context.Context, opts CreateTemplateBuildOptions) error
 	GetTemplateBuild(ctx context.Context, opts GetTemplateBuildOptions) (TemplateBuild, error)
 	SubmitTemplateBuild(ctx context.Context, opts SubmitTemplateBuildOptions) error
+	// A nil tags filter selects all managed pools of the named template.
+	ListTemplatePools(ctx context.Context, namespace, name string, tags []string) ([]TemplatePool, error)
+	DeleteTemplatePools(ctx context.Context, namespace string, pools []TemplatePool) error
+	EnsureTemplatePool(ctx context.Context, namespace, name, tag string, size int32) error
 	// ResolveTemplateBuild selects the same Ready Build as creation. A name includes
 	// its visible history. Tags and exact IDs return only the selected Build.
 	// A missing group returns nil. An unavailable selection returns an error.

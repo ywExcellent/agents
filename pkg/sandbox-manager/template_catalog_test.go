@@ -39,6 +39,7 @@ import (
 	managererrors "github.com/openkruise/agents/pkg/sandbox-manager/errors"
 	"github.com/openkruise/agents/pkg/sandbox-manager/infra/sandboxcr"
 	"github.com/openkruise/agents/pkg/sandboxtemplate"
+	"github.com/openkruise/agents/pkg/utils/fieldindex"
 	testutils "github.com/openkruise/agents/test/utils"
 )
 
@@ -359,8 +360,12 @@ func TestDeleteCatalogSnapshotAndPartialFailure(t *testing.T) {
 				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 					options := (&client.ListOptions{}).ApplyOptions(opts)
 					if options.Namespace == v.Namespace {
-						_, isVersion := list.(*v1alpha1.SandboxTemplateList)
-						require.True(t, isVersion, "only Versions may be listed in the target namespace")
+						if _, pools := list.(*v1alpha1.SandboxSetList); pools {
+							require.NotNil(t, options.FieldSelector)
+							assert.Equal(t, fieldindex.IndexNameForSandboxSetTemplateRef+"=follow/app", options.FieldSelector.String())
+						} else {
+							require.IsType(t, &v1alpha1.SandboxTemplateList{}, list)
+						}
 					}
 					return c.List(ctx, list, opts...)
 				},
@@ -417,7 +422,7 @@ func TestDeleteCatalogSnapshotAndPartialFailure(t *testing.T) {
 
 // The latest assignment wins for listing. Only Ready holders can be delivered.
 func TestManagerTemplateTags(t *testing.T) {
-	m, c := setupTestManager(t)
+	m, c := setupTestManager(t, config.SandboxManagerOptions{SandboxLabelSelector: "scope=manager"})
 	ctx := t.Context()
 	const namespace, name = "builds", "app"
 	for _, tt := range []struct {
@@ -464,8 +469,34 @@ func TestManagerTemplateTags(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, want, id)
 	}
-	require.NoError(t, m.RemoveTemplateTags(ctx, namespace, name, []string{"prod"}))
+
+	require.NoError(t, m.infra.(*sandboxcr.Infra).EnsureTemplatePool(ctx, namespace, name, "prod", 1))
+	key := client.ObjectKey{Namespace: namespace, Name: sandboxtemplate.ManagedPoolName("app:prod")}
+	var set v1alpha1.SandboxSet
+	require.NoError(t, c.Get(ctx, key, &set))
+	assert.Equal(t, "manager", set.Labels["scope"])
+	set.UID = "original-pool"
+	require.NoError(t, c.Update(ctx, &set))
+
+	// Tag removal succeeds first. A retry must find the pool even without the tag.
+	attempts := 0
+	interceptCatalogClient(m, interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			pre := (&client.DeleteOptions{}).ApplyOptions(opts).Preconditions
+			require.NotNil(t, pre)
+			require.Equal(t, &set.UID, pre.UID)
+			attempts++
+			if attempts == 1 {
+				return apierrors.NewServiceUnavailable("pool deletion interrupted")
+			}
+			return c.Delete(ctx, obj, opts...)
+		},
+	})
+	err = m.RemoveTemplateTags(ctx, namespace, name, []string{"prod"})
+	require.Equal(t, managererrors.ErrorUnavailable, managererrors.GetErrCode(err))
 	exists, err := m.TemplateTagExists(ctx, namespace, name, "prod")
 	require.NoError(t, err)
 	assert.False(t, exists)
+	require.NoError(t, m.RemoveTemplateTags(ctx, namespace, name, []string{"prod"}))
+	assert.True(t, apierrors.IsNotFound(c.Get(ctx, key, &set)))
 }

@@ -45,6 +45,7 @@ import (
 	"github.com/openkruise/agents/pkg/cache/controllers"
 	"github.com/openkruise/agents/pkg/sandboxobservation"
 	"github.com/openkruise/agents/pkg/sandboxstate"
+	"github.com/openkruise/agents/pkg/sandboxtemplate"
 	"github.com/openkruise/agents/pkg/utils"
 	"github.com/openkruise/agents/pkg/utils/logs"
 )
@@ -273,9 +274,10 @@ func newControllerManager(cfg *rest.Config, scope CacheScope, health *InformerHe
 
 // EnableTemplateBuilds sets up template lookups and waits for sandbox-manager only.
 func (c *Cache) EnableTemplateBuilds() error {
-	idx := SandboxManagerTemplateIndex()
-	if err := c.GetCache().IndexField(context.Background(), idx.Obj, idx.FieldName, idx.Extract); err != nil {
-		return fmt.Errorf("index SandboxTemplates by name: %w", err)
+	for _, idx := range SandboxManagerTemplateIndexes() {
+		if err := c.GetCache().IndexField(context.Background(), idx.Obj, idx.FieldName, idx.Extract); err != nil {
+			return fmt.Errorf("index %s: %w", idx.FieldName, err)
+		}
 	}
 	return controllers.AddSandboxTemplateWaitReconciler(c.mgr, c.waitHooks)
 }
@@ -461,6 +463,7 @@ func listObjectWithUserAndNamespace[T ctrlclient.ObjectList](ctx context.Context
 	return client.List(ctx, list, listOpts...)
 }
 
+// ListSandboxSets excludes managed pools, just like the index used by PickSandboxSet.
 func (c *Cache) ListSandboxSets(ctx context.Context, opts ListSandboxSetsOptions) ([]*agentsv1alpha1.SandboxSet, error) {
 	resultVal, err, _ := c.indexGetGroup.Do("sandboxsets:"+opts.Namespace, func() (any, error) {
 		list := &agentsv1alpha1.SandboxSetList{}
@@ -469,7 +472,9 @@ func (c *Cache) ListSandboxSets(ctx context.Context, opts ListSandboxSetsOptions
 		}
 		result := make([]*agentsv1alpha1.SandboxSet, 0, len(list.Items))
 		for i := range list.Items {
-			result = append(result, &list.Items[i])
+			if set := &list.Items[i]; sandboxtemplate.ManagedPoolRef(set) == "" {
+				result = append(result, set)
+			}
 		}
 		return result, nil
 	})
